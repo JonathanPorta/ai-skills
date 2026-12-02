@@ -9,4 +9,4 @@ capabilities: [ai-rules-subtree, sha-pinning]
 tracked_dependencies:
   ai_rules:
     origin: https://github.com/JonathanPorta/ai-rules
-    tag: v0.13.1
+    tag: v0.13.3
