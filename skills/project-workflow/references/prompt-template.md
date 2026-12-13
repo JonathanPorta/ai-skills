@@ -23,6 +23,11 @@ TODO: Describe the bounded result this assignment must deliver.
 
 ## Execution and handoff
 
+Use existing checks and independent review within the authorized scope. Pause
+affected work for a policy or scope change, a new or expanded exception, an
+expiry extension or an override. State the decision needed and continue
+independent work.
+
 Record the prompt's source commit and SHA-256 before execution. Keep this body
 unchanged once execution starts. Write the attempt packet beneath the configured
 runs directory; record artifacts, each criterion as met/unmet/untested, actual
