@@ -5,6 +5,13 @@ description: Establish or maintain a project notes workflow with numbered assign
 
 # Project workflow
 
+**Humans approve policy, automation enforces policy, and independent reviewers review implementation.**
+
+Use the existing authorization, checks and independent review for work within
+approved scope. Ask for a human decision before changing policy or scope,
+adding or expanding an exception, extending its expiry or seeking an override.
+Honor explicit holds, required approvals and publication limits.
+
 Use one project ledger to connect instructions, results and review. Preserve the
 project's existing folders and tracker design. Keep examples and reusable assets
 generic; put private names, paths and decisions only in the destination notes.

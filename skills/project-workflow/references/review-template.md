@@ -12,6 +12,10 @@ criterion with what the artifact does. A well-formed packet is not proof that
 its claims are correct. Check failed or unrun validation, missing coverage,
 changed scope, unresolved dependencies and claims of delivery.
 
+Reproduce the checks for the exact attempt. Verify that any policy change or
+exception has the required human decision. Use this independent review for
+routine implementation without adding another owner sign-off.
+
 | Criterion | Independent finding | Evidence inspected | Correction needed |
 |---|---|---|---|
 | AC-1 | | | |

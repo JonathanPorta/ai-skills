@@ -67,11 +67,12 @@ credentials. URL reachability and anchor meaning are reviewed separately. Never
 store secret values, token-bearing links or private samples in a public skill.
 
 Use `acceptance_criteria` for stable IDs; write their complete observable meaning
-in the immutable prompt. Add an `approval` reference when setting `ready` so a
-reader can find authorization; the helper cannot determine user authority from
-repository text. Set `updated_at` on real status changes, not merely to clear a
-staleness warning. Additional metadata is allowed; helpers do not infer behavior
-from unknown keys.
+in the immutable prompt. When setting `ready`, use `approval` to reference the
+user instruction or applicable policy that already authorizes execution.
+Recording that source requires no additional sign-off. The helper cannot
+determine authority from repository text. Set `updated_at` only on real status
+changes. Additional metadata is allowed. Helpers do not infer behavior from
+unknown keys.
 
 Each open gap needs `id`, `summary`, `status: "open"`, `owner` and `destination`.
 The destination is an active `prompt:002`, an existing local task/dependency file
