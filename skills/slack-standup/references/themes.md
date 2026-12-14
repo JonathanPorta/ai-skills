@@ -41,18 +41,25 @@ When the user says "give it a theme" or "roll for it":
    theme and a sentence (`say=`) to repeat to the user. The helper rolls; never
    pick the number yourself.
 3. `standup.py theme ID` prints the brief: the voice, how much of it to use, the
-   exact heading lines, a closing bullet, and the rules.
+   exact heading lines, a closing bullet, and the rules. When the roll printed a
+   surge (`surge=` is not `none`), pass it on from here to the end:
+   `theme ID --surge SURGE`, and the same `--surge SURGE` on `lint` and `save`.
+   The headings and the closing bullet the brief prints then already carry it.
 4. Write the themed status to its own file. For a theme done by rule (Pig Latin),
    run `standup.py transform pig-latin PLAIN_FILE` instead of writing it by hand.
    The transform leaves every capitalised word as written, the first word of a
    sentence included, so it can never rename a person.
 5. `standup.py lint THEMED_FILE --theme ID --plain PLAIN_FILE` checks the headings
-   and that no link, number or `code` was lost or added. Heading names and emoji
-   are dressing and may differ. One line may be added, at the end of a section
-   (the closing bullet); it may hold anything but a link.
+   and holds the themed status to its plain twin: every item under the same
+   section, none missing, and no link, number or `code` lost or added. Heading
+   names and emoji are dressing and may differ. An extra section stays exactly
+   as the plain status has it. One line may be added, at the end of a section
+   (the closing bullet); it may hold anything but a link, and it may open the
+   last section when the plain status has nothing there.
 6. Hand over both: the themed draft and its copy command, then the plain twin's
    copy command.
-7. When it is posted: `standup.py save PLAIN_FILE --themed THEMED_FILE --theme ID --roll N`.
+7. When it is posted: `standup.py save PLAIN_FILE --themed THEMED_FILE --theme ID --roll N`
+   (and `--surge SURGE` when there was one).
 
 ### The die
 

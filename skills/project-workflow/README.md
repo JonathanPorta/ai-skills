@@ -1,6 +1,4 @@
-# Project workflow
-
-<img src="assets/icon.svg" width="72" height="72" alt="Project workflow icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Project workflow
 
 A portable project-notes workflow for numbered prompts, execution packets,
 independent review and gap tracking. It works alongside the tracker skill and

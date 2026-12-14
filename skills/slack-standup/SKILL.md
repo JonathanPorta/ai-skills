@@ -142,7 +142,8 @@ either. In short:
   twenty-sided die and names the theme; repeat its `say=` line to the user.
   `theme ID` prints the brief to write from. Check the result with
   `lint THEMED_FILE --theme ID --plain PLAIN_FILE`, then hand over both files,
-  each with its copy command.
+  each with its copy command. When the roll printed a surge (`surge=` is not
+  `none`), add `--surge SURGE` to `theme`, `lint` and `save`.
 - **The facts do not move.** Links, ticket keys, numbers, dates, names and `code`
   are identical in both. A Blocked item still says who and since when in plain
   words. Teammates' names are never themed.
