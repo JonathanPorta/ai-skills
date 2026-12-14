@@ -1,5 +1,7 @@
 # Package Design Handoff
 
+<img src="assets/icon.svg" width="72" height="72" alt="Package Design Handoff icon">
+
 `package-design-handoff` turns an accepted Open Design or other design project
 into an immutable, versioned, implementation-ready delivery ZIP. It is the
 final-delivery member of a deliberately split pair:
@@ -8,6 +10,9 @@ final-delivery member of a deliberately split pair:
 |---|---|
 | Interim review, comparisons, prototypes, state explorations, alternate directions, or resumption | `package-design-checkpoint` |
 | Accepted complete delivery with editable sources, implementation material, provenance, manifest, and checksums | `package-design-handoff` |
+
+The [full comparison](../package-design-checkpoint/README.md#checkpoint-or-handoff)
+is in the checkpoint guide.
 
 `/handoff` and `/checkpoint` are conversational shorthand. They are not native
 Open Design slash commands.

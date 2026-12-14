@@ -1,228 +1,142 @@
 # AI Skills
 
-A curated collection of reusable, independently installable Agent Skills. Each
-skill lives once under `skills/`; harness-specific metadata and Open Design's
-additive plugin sidecar stay beside the portable `SKILL.md` they describe.
+Skills I use every day with coding agents, packaged so you can use them too.
 
-## Skills
+A skill is a folder of plain-language instructions, sometimes with a small
+script beside it, that teaches an agent such as Claude Code or Codex to do one
+job well. Each one here stands alone: take one, take all of them, or read one to
+see how it is put together and write your own.
 
-| Skill | Use it for | Open Design | OpenAI ChatGPT / Codex | Other Agent Skills harnesses |
-|---|---|---|---|---|
-| [`inspect-opendesign`](skills/inspect-opendesign/) | Inspect local projects and runs, find versioned handoff/checkpoint ZIPs, and retrieve existing artifacts from an external agent. | API 0.25.0 source-checked; local HTTP fixtures tested | Format-compatible; live desktop use not yet verified | Format-compatible; not yet verified |
-| [`package-design-checkpoint`](skills/package-design-checkpoint/) | Freeze interim work with an offline root guide, review context, and concise changelog. | First-class GitHub plugin; 0.2.0 desktop update check pending | Format-compatible; helper tested, direct harness not yet verified | Format-compatible; not yet verified |
-| [`package-design-handoff`](skills/package-design-handoff/) | Deliver accepted work with an offline root guide, source tree, manifest, checksums, and provenance. | First-class GitHub plugin; 0.2.0 desktop update check pending | Helper tested; 0.2.0 direct harness check pending | Format-compatible; not yet verified |
-| [`ai-scratch`](skills/ai-scratch/) | Keep review clones and generated files in one designated scratch directory, and reclaim its disk through a confirm-first cleanup. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
-| [`recon`](skills/recon/) | Capture a public website as a research pack, from a one-page gist to a Docker-replayable forensic snapshot. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
-| [`tracker`](skills/tracker/) | Add or refresh a project status tracker in the notes repository — JSON state rendered into one offline HTML mind map — and deliver it as a PR. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
-| [`project-workflow`](skills/project-workflow/) | Manage numbered assignments, execution evidence, independent review, supersession, and workflow health in a project notes folder. | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
+## The skills
 
-Compatibility labels are conservative:
+| | Skill | What it does |
+|:-:|---|---|
+| <img src="skills/ai-scratch/assets/icon.svg" width="48" height="48" alt=""> | [**ai-scratch**](skills/ai-scratch/) | Gives agents one place for work that belongs to no project: review clones, generated files, and a Git worktree per task, managed by its `wt.sh` helper (`start`, `list`, `finish`, `check`). Cleans up only after you confirm. |
+| <img src="skills/recon/assets/icon.svg" width="48" height="48" alt=""> | [**recon**](skills/recon/) | Captures a public website as a research pack, from a one-page summary to a snapshot you can replay in Docker. |
+| <img src="skills/tracker/assets/icon.svg" width="48" height="48" alt=""> | [**tracker**](skills/tracker/) | Keeps a project's status as one offline HTML mind map, rebuilt from evidence and delivered as a pull request. |
+| <img src="skills/project-workflow/assets/icon.svg" width="48" height="48" alt=""> | [**project-workflow**](skills/project-workflow/) | Runs a project as numbered assignments: what was asked, what was done, what an independent review found, and what carries forward. |
+| <img src="skills/inspect-opendesign/assets/icon.svg" width="48" height="48" alt=""> | [**inspect-opendesign**](skills/inspect-opendesign/) | Lets an agent outside Open Design list its projects and runs and fetch existing handoff and checkpoint archives. |
+| <img src="skills/package-design-checkpoint/assets/icon.svg" width="48" height="48" alt=""> | [**package-design-checkpoint**](skills/package-design-checkpoint/) | Freezes design work in progress as a versioned ZIP with an offline guide, for review or to pick up later. |
+| <img src="skills/package-design-handoff/assets/icon.svg" width="48" height="48" alt=""> | [**package-design-handoff**](skills/package-design-handoff/) | Delivers accepted design work as a versioned ZIP with sources, a manifest, checksums and provenance. |
 
-- **Contract-tested** means the repository pins and exercises the harness's
-  production discovery/loading and staging contract at an exact revision.
-- **Verified** means the portable skill and executable behavior have been tested
-  with the named harness family.
-- **Format-compatible** means the directory follows the Agent Skills layout but
-  has not completed an end-to-end harness test here.
+Each skill's own README has the details: what it needs, how to run it, and where
+its limits are.
 
-## Project tracking and assignments
+Two pairs are designed to work together:
 
-Use `tracker` to create or refresh a project's visual status from evidence. Use
-`project-workflow` to prepare the next numbered assignment, record execution,
-review results, and carry unresolved work forward. They share a project folder,
-but preserve separate meanings: an assignment can finish while testing or
-delivery of its workstream remains incomplete.
+- **tracker** and **project-workflow** share a project's notes folder: one shows
+  where the project stands, the other manages the work that moves it.
+- **package-design-checkpoint** and **package-design-handoff** split design
+  delivery into "still in progress" and "accepted and final".
 
-An agent can read the portable `SKILL.md` directly; no slash-command integration
-is required. Keep notes paths and publication conventions in the consuming
-repository's configuration and `AGENTS.md`. Keep examples in this repository
-fictional and generic; do not copy private project records into reusable skills.
+## Try one
 
-Start with [the workflow guide](skills/project-workflow/SKILL.md) and
-[tracker configuration](skills/tracker/SKILL.md). Run local health checks at each
-handoff and compare five actual runs before claiming the workflow improved
-handoff time or reduced corrections. Structural validity is only one measure.
+Clone the repository, then link the skills you want into your agent's skills
+folder. For Claude Code:
 
-## Checkpoint or handoff?
-
-| Concern | Checkpoint (`/checkpoint` shorthand) | Handoff (`/handoff` shorthand) |
-|---|---|---|
-| Lifecycle point | In progress: review, compare, preserve, or resume | Accepted: complete and implementation-ready |
-| Archive filename | `<slug>-checkpoint-X.Y.Z.zip` | `<slug>-X.Y.Z.zip` |
-| Version stream | Independent; patch by default | Independent; scope-sensitive patch/minor/major |
-| Payload emphasis | Current mockups, prototypes, states, alternatives, nonvisual design artifacts, required local assets | Complete shippable sources, exports, specs, implementation notes, and provenance |
-| Navigation | Always root `index.html`; one primary plus described review targets | Same canonical guide with handoff lifecycle and implementation context |
-| Authored files | Preserved under `project/`, including original index and README | Same byte-preserved source subtree |
-| Shared guide metadata | Root README and `artifact-manifest.json`, plus `_package/verification.json` | Same navigation metadata and packaging report |
-| Type-specific metadata | Concise `_checkpoint/CHANGELOG.md` | `_handoff/README.md`, manifest, and per-file checksums |
-| Final ZIP SHA-256 | Optional | Required |
-| Claim | Explicitly nonfinal | Complete final delivery |
-
-The slash forms in this table are human shorthand, not Open Design slash
-commands. In Open Design, install and apply the corresponding plugin from the
-Plugins UI.
-
-Both 0.2.0 packaging skills generate the same eight-section human entrypoint:
-identity, start here, changes, review, decisions/blockers, package map,
-verification, and documentation. Supply review context through
-[`--package-metadata`](skills/package-design-checkpoint/references/package-metadata.md).
-The original source lives intact under `project/`; the archive root is a guide,
-not a deployment directory. This replaces the previous root-overlay layout.
-Existing archive version streams and published ZIPs remain unchanged.
-
-## Repository layout
-
-```text
-ai-skills/
-├── skills/
-│   ├── inspect-opendesign/
-│   │   └── ...portable skill, API helper, and reference...
-│   ├── package-design-checkpoint/
-│   │   ├── SKILL.md
-│   │   ├── README.md
-│   │   ├── open-design.json
-│   │   ├── agents/openai.yaml
-│   │   ├── assets/
-│   │   └── scripts/
-│   ├── package-design-handoff/
-│   │   └── ...same portable plugin shape...
-│   ├── ai-scratch/
-│   │   └── ...same shape...
-│   └── recon/
-│       └── ...same shape, no scripts/...
-├── scripts/                 # Collection validation
-├── tests/                   # Behavioral, security, and integration tests
-├── tasks/                   # Requirements and implementation records
-├── Makefile                 # Canonical command surface
-└── README.md
+```bash
+git clone https://github.com/JonathanPorta/ai-skills.git "$HOME/src/ai-skills"
+mkdir -p "$HOME/.claude/skills"
+ln -s "$HOME/src/ai-skills/skills/recon" "$HOME/.claude/skills/recon"
 ```
 
-Every direct child of `skills/` is independently importable. Its directory name
-must match both `SKILL.md` and `open-design.json` identity.
+Then ask for what you want in plain words, for example "capture example.com as
+a research pack". No slash command is needed: the agent picks the skill up from
+its description.
 
-## Install in Open Design
+For Codex, link into `~/.agents/skills` instead. To link every skill at once:
 
-Open **Plugins → Import plugin → From GitHub** and import the individual plugin
-you need:
+```bash
+for skill in "$HOME/src/ai-skills"/skills/*/; do
+  ln -s "${skill%/}" "$HOME/.claude/skills/"
+done
+```
+
+A link keeps your agent on the checkout you reviewed, and `git pull` updates
+every linked skill. Other harnesses that read the Agent Skills layout use their
+own skills folder.
+
+### Open Design
+
+Skills with an `open-design.json` also import as Open Design plugins. Open
+**Plugins → Import plugin → From GitHub** and give the skill's folder, for
+example:
 
 ```text
 github:JonathanPorta/ai-skills@main/skills/package-design-checkpoint
 github:JonathanPorta/ai-skills@main/skills/package-design-handoff
-github:JonathanPorta/ai-skills@main/skills/ai-scratch
-github:JonathanPorta/ai-skills@main/skills/recon
 ```
 
-This GitHub-subdirectory import installs an Open Design **plugin**. It is
-expected to appear under **Plugins**, not as a separately installed item in Open
-Design's **Skills** list. There is no second Open Design Skills-install step.
+The import shows up under **Plugins**, and you apply it from the project's
+**+ → Plugins** picker. Open Design copies the files at import time and does not
+follow `main`, so import again to update. The
+[handoff guide](skills/package-design-handoff/README.md#install-and-run-as-an-open-design-plugin)
+covers applying, refreshing and pinning a plugin in full.
 
-Apply it from the project's **+ → Plugins** picker, the installed card's **Use**
-menu, or by selecting the installed result from the `@` picker's **Plugins**
-section. Typing the literal text `/checkpoint`, `/handoff`,
-`$package-design-…`, or a plugin name without selecting the installed plugin is
-not equivalent to applying it. The slash forms are conversational shorthand,
-not native Open Design commands.
+## Where each one has been tested
 
-Each `open-design.json` declares its local `SKILL.md` under
-`od.context.skills`. Current Open Design injects that body and stages the entire
-plugin directory—including its Python helper—into the active project. A second
-installation in the selected local execution agent is therefore not required
-for a run launched through the applied Open Design plugin. Do not assume that a
-delegated child thread received the active plugin binding: keep final packaging
-in the applied parent run, or explicitly pass the staged `SKILL.md`/helper path
-and instructions. A separately launched session outside that run needs its own
-normal skill installation.
+| Skill | Open Design | OpenAI ChatGPT / Codex | Other Agent Skills harnesses |
+|---|---|---|---|
+| `ai-scratch` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
+| `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
+| `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
+| `project-workflow` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
+| `inspect-opendesign` | API 0.25.0 source-checked; local HTTP fixtures tested | Format-compatible; live desktop use not yet verified | Format-compatible; not yet verified |
+| `package-design-checkpoint` | First-class GitHub plugin; 0.2.0 desktop update check pending | Format-compatible; helper tested, direct harness not yet verified | Format-compatible; not yet verified |
+| `package-design-handoff` | First-class GitHub plugin; 0.2.0 desktop update check pending | Helper tested; 0.2.0 direct harness check pending | Format-compatible; not yet verified |
 
-GitHub imports are install-time local copies. Open Design does not poll `main`;
-repeat the same import to fetch updates. Re-import replaces the installed plugin
-files, so new runs use the refreshed copy. Open Design preserves applied
-manifest/query metadata, but the tested runtime does not content-address
-historical plugin-local `SKILL.md` or helper bytes. Replace `main` with a reviewed
-commit SHA and leave that installation unchanged when byte-for-byte replay
-matters.
+The labels are conservative:
 
-The packaged macOS app does not put Open Design's source-checkout CLI on
-`PATH`. `/usr/bin/od` is an unrelated octal/hex dump utility, so do not use it
-for desktop plugin updates. The handoff guide includes the observed command
-output and the supported re-import flow.
+- **Contract-tested:** the repository pins the harness at an exact revision and
+  exercises its real discovery, loading and staging.
+- **Verified:** the skill and its scripts have been tested with the named
+  harness.
+- **Format-compatible:** the folder follows the Agent Skills layout but has not
+  been through an end-to-end test with that harness here.
 
-## Install for direct agent use
+## Before you install
 
-Clone and validate a reviewed revision:
+A skill can tell an agent to run the code bundled with it. Read `SKILL.md`,
+`open-design.json` and every script before you install a revision you have not
+reviewed. The checks in this repository prove structure and tested behavior;
+they do not replace reading the source.
 
-```bash
-git clone git@github.com:JonathanPorta/ai-skills.git "$HOME/src/ai-skills"
-cd "$HOME/src/ai-skills"
-make check
-export AI_SKILLS_REPO="$PWD"
-```
+## Contributing
 
-For Codex user-wide discovery, link whichever portable skills you want:
+### What is in a skill folder
 
-```bash
-mkdir -p "$HOME/.agents/skills"
-ln -s "$AI_SKILLS_REPO/skills/package-design-checkpoint" \
-  "$HOME/.agents/skills/package-design-checkpoint"
-ln -s "$AI_SKILLS_REPO/skills/package-design-handoff" \
-  "$HOME/.agents/skills/package-design-handoff"
-ln -s "$AI_SKILLS_REPO/skills/ai-scratch" "$HOME/.agents/skills/ai-scratch"
-ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.agents/skills/recon"
-ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.agents/skills/inspect-opendesign"
-ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.agents/skills/tracker"
-ln -s "$AI_SKILLS_REPO/skills/project-workflow" "$HOME/.agents/skills/project-workflow"
-```
+Every folder under `skills/` can be installed on its own, and its name matches
+the name in its `SKILL.md` and `open-design.json`.
 
-For Claude Code, link the same directories into `~/.claude/skills/`:
+| File | What it is for |
+|---|---|
+| `SKILL.md` | The instructions an agent reads, and the description it uses to decide when the skill applies. |
+| `README.md` | The page for people: purpose, requirements, installation, use, limits. |
+| `open-design.json` | Lets the folder import as an Open Design plugin. It points at the same `SKILL.md`. |
+| `agents/openai.yaml` | Display name, prompt and icon for OpenAI harnesses. It does not change behavior. |
+| `assets/icon.svg` | The skill's icon. |
+| `scripts/`, `references/`, `assets/` | Helpers, longer documents and templates, only where the skill needs them. |
 
-```bash
-mkdir -p "$HOME/.claude/skills"
-ln -s "$AI_SKILLS_REPO/skills/ai-scratch" "$HOME/.claude/skills/ai-scratch"
-ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.claude/skills/recon"
-ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.claude/skills/inspect-opendesign"
-ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.claude/skills/tracker"
-ln -s "$AI_SKILLS_REPO/skills/project-workflow" "$HOME/.claude/skills/project-workflow"
-```
+There is no manifest for the collection as a whole: each skill carries what its
+consumers need, and Git records the history. The helpers use only Python's
+standard library or bash with standard system tools. `recon` bundles no code and
+drives `wget`, `curl`, `dig` and `whois`.
 
-Symlinking keeps the installed agent on the reviewed checkout. Review and run
-`make check` before advancing that checkout. Other Agent Skills-compatible
-harnesses use their own configured skill directory.
-
-## Manifest policy
-
-The repository intentionally has no collection-level package manifest. Each
-independent plugin already carries the metadata its consumers need:
-
-- `SKILL.md` is the portable Agent Skills contract and direct-agent discovery
-  surface.
-- `agents/openai.yaml` supplies OpenAI-specific interface metadata without
-  changing portable behavior.
-- `open-design.json` is an additive Open Design sidecar. `compat.agentSkills`
-  advertises portability, while `od.context.skills[{"path":"./SKILL.md"}]`
-  activates the plugin-local workflow and companion-file staging.
-- Git records collection history and reviewable changes.
-- The packaging helpers use only Python's standard library. The `ai-scratch`
-  scripts are bash and use standard system tools (`find`, `stat`, `du`, `lsof`)
-  plus git. `recon` has no bundled code; it
-  drives `wget`, `curl`, `dig`, and `whois`.
-
-Add a generated catalog or standard collection manifest when a stable
-distribution or dependency-resolution contract makes it useful.
-
-## Add a skill
+### Add a skill
 
 1. Create `skills/<skill-name>/` with a lowercase kebab-case name.
-2. Add concise imperative `SKILL.md` instructions with matching `name` and a
-   precise trigger description.
-3. Add a README covering purpose, requirements, installation, invocation,
-   updates, and relevant product boundaries.
-4. Add `open-design.json` with matching identity/stable SemVer, portable
-   compatibility metadata, and an explicit plugin-local skill binding.
-5. Add only required `scripts/`, `references/`, `assets/`, and `agents/`
-   resources; keep an imported skill subtree self-contained.
-6. Add behavioral tests for executable logic and update this catalog.
-7. Run `make check` before publication.
+2. Write `SKILL.md` as short imperative instructions, with a matching `name` and
+   a description that says exactly when to use it.
+3. Write a README covering purpose, requirements, installation, use, updates and
+   limits, with the icon at the top.
+4. Add `open-design.json` with the same name, a SemVer version, and the
+   plugin-local binding to `./SKILL.md`.
+5. Add an icon, and only the `scripts/`, `references/`, `assets/` and `agents/`
+   files the skill needs. A skill folder must work when copied on its own.
+6. Add tests for anything executable, and add the skill to the two tables above.
+7. Run `make check`.
 
-## Validation
+### Validation
 
 ```bash
 make help
@@ -230,37 +144,30 @@ make test
 make check
 ```
 
-`make test` runs behavioral and security regressions. `make check` also validates
-Agent Skills and OpenAI YAML, Open Design sidecar identity and local paths,
-resource references, hidden Unicode, JSON, Python syntax, naming, and
-skill-local documentation. It requires GNU Make and Python 3.10 or newer, with
-no third-party Python packages.
+`make test` runs the behavioral and security tests. `make check` also validates
+the Agent Skills and OpenAI metadata, each Open Design sidecar's identity and
+local paths, resource references, hidden Unicode, JSON, Python syntax, naming and
+each skill's documentation. It needs GNU Make and Python 3.10 or newer, and no
+third-party Python packages.
 
-CI runs only on `ubuntu-slim`: Python 3.10 with an actual Bash 3.2 interpreter,
-and Python 3.14 with the system shell. The shell compatibility check builds a
-checksum-pinned GNU Bash 3.2.57 source archive; it does not need macOS or Apple
-SDKs. To reproduce that cell on Linux (GCC, Make, and Bison required):
+CI runs on `ubuntu-slim` only: Python 3.10 with a real Bash 3.2 interpreter, and
+Python 3.14 with the system shell. The shell check builds a checksum-pinned GNU
+Bash 3.2.57 from source, so it needs no macOS or Apple SDK. To reproduce it on
+Linux (GCC, Make and Bison required):
 
 ```bash
 make setup-bash32 BASH32_DIR="$HOME/.cache/ai-skills/bash32"
 PATH="$HOME/.cache/ai-skills/bash32/bin:$PATH" make check
 ```
 
-Feature branches validate through `pull_request`; only `main` also runs on
-`push`, avoiding duplicate full runs for each PR commit. Both jobs have a
-15-minute timeout, matching the slim runner limit. Native platform coverage,
-if introduced later, must use ProofGlass instead of a hosted native runner.
+Feature branches are validated on `pull_request`; only `main` also runs on
+`push`, so a pull request commit is not checked twice. Both jobs time out at 15
+minutes, the slim runner's limit. Native platform coverage, if it is added, must
+use ProofGlass, not a hosted native runner.
 
-The current Open Design plugin contract test is separate because it checks out and
+The Open Design plugin contract test is separate, because it checks out and
 installs the exact pinned upstream runtime:
 
 ```bash
 make integration-open-design OPEN_DESIGN_REPO=/path/to/pinned/open-design
 ```
-
-## Security
-
-Skills can direct an agent to execute bundled code. Review `SKILL.md`,
-`open-design.json`, and every script before installing an untrusted revision.
-Validation proves structure and tested behavior; it does not replace source
-review.
