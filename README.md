@@ -119,8 +119,9 @@ the name in its `SKILL.md` and `open-design.json`.
 
 There is no manifest for the collection as a whole: each skill carries what its
 consumers need, and Git records the history. The helpers use only Python's
-standard library or bash with standard system tools. `recon` bundles no code and
-drives `wget`, `curl`, `dig` and `whois`.
+standard library or bash with standard system tools. `recon` fetches pages with
+its bundled `scripts/crawl.py` (standard library only) and also uses `curl`,
+`dig` and `whois`.
 
 ### Add a skill
 
