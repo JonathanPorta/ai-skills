@@ -1,0 +1,148 @@
+{
+  "_about": "The built-in theme pack. 'rolls' is the range of a twenty-sided die that picks the theme. 'headings' renames the four default sections in order and is ignored when the user has a different number of sections. Add your own under themes.custom in config.json; a custom theme that claims a roll takes it over.",
+  "intensity": {
+    "pinch": "Headings (and their emoji) carry the theme, and one closing bullet. Every other line stays exactly as in the plain status.",
+    "seasoned": "As pinch, plus one short flourish per item: a phrase at the start or end of the line. The middle of each line, where the facts are, stays plain.",
+    "full": "Every line is written in the voice. The facts in each line are still all there and still literal."
+  },
+  "rules": [
+    "Facts never change: every link, ticket key, number, date, time, name and `code` from the plain status appears unchanged.",
+    "Link text stays exactly as the plain status has it.",
+    "A Blocked item still says, in plain words, who or what it waits on and since when.",
+    "People are not characters: a teammate's name is never changed, nicknamed or given a role.",
+    "Extra sections (a recurring metric, a count) stay plain.",
+    "The themed status has the same items in the same sections; the only addition allowed is one closing bullet.",
+    "Kind, never at anyone's expense, and nothing that needs explaining to someone reading in their second language."
+  ],
+  "themes": [
+    {
+      "id": "bureaucrat",
+      "name": "Critical fail: the bureaucrat",
+      "rolls": [1, 1],
+      "voice": "The driest status ever filed. Passive, procedural, joyless: 'It is noted that', 'pursuant to', 'the aforementioned'. No exclamation of any kind.",
+      "headings": ["Completed Per Procedure", "Pending Further Action", "Awaiting External Parties", "Notices"],
+      "emoji": [],
+      "closers": ["The dice have forbidden joy today.", "This status was produced in accordance with the result of one (1) die."]
+    },
+    {
+      "id": "pirate",
+      "name": "Pirate",
+      "rolls": [2, 3],
+      "voice": "A ship's quartermaster reporting to the crew. Merged work is plunder brought aboard, work in progress is on the horizon, a blocker is being becalmed. 'Aye', 'arr', 'hoist' used sparingly, never every line.",
+      "headings": ["Plunder Aboard", "On the Horizon", "Becalmed", "Scuttlebutt"],
+      "emoji": [":pirate_flag:", ":anchor:", ":crossed_swords:", ":parrot:", ":ocean:"],
+      "closers": ["Fair winds.", "That be the lot of it."]
+    },
+    {
+      "id": "noir",
+      "name": "Noir detective",
+      "rolls": [4, 5],
+      "voice": "A tired detective narrating the case file in short, flat sentences. It was raining. The pull request had been waiting since Tuesday. Understated, a little world-weary, never grim.",
+      "headings": ["Cases Closed", "Open Files", "Dead Ends", "Word on the Street"],
+      "emoji": [":male-detective:", ":rain_cloud:", ":smoking:", ":city_sunset:"],
+      "closers": ["The city never sleeps. Neither does the build.", "Case notes end here."]
+    },
+    {
+      "id": "nature",
+      "name": "Nature documentary",
+      "rolls": [6, 7],
+      "voice": "A hushed documentary narrator observing the work in its natural habitat. 'Here we see', 'after a long wait', 'remarkable'. Patient, admiring, gently amused.",
+      "headings": ["Successfully Fledged", "In the Nest", "Waiting Out the Winter", "Field Notes"],
+      "emoji": [":seedling:", ":owl:", ":deciduous_tree:", ":butterfly:"],
+      "closers": ["And so the cycle continues.", "We leave them here, until tomorrow."]
+    },
+    {
+      "id": "patch-notes",
+      "name": "Patch notes",
+      "rolls": [8, 9],
+      "voice": "Release notes for a game update. 'Fixed an issue where', 'Added', 'Known issue:', 'Developer comment:'. Terse and literal, with one dry developer comment at most.",
+      "headings": ["Fixed", "In Development", "Known Issues", "Developer Notes"],
+      "emoji": [":wrench:", ":package:", ":bug:", ":scroll:"],
+      "closers": ["Thanks for playing.", "Balance changes to follow."]
+    },
+    {
+      "id": "captains-log",
+      "name": "Captain's log",
+      "rolls": [10, 11],
+      "voice": "A starship captain dictating the log. Open with the day as a log entry. Calm, measured, mildly heroic about ordinary work. The crew performed admirably.",
+      "headings": ["Missions Complete", "Course Laid In", "Holding Position", "Ship's Notices"],
+      "emoji": [":rocket:", ":milky_way:", ":satellite:", ":telescope:"],
+      "closers": ["End log.", "Steady as she goes."]
+    },
+    {
+      "id": "commentator",
+      "name": "Sports commentator",
+      "rolls": [12, 13],
+      "voice": "Live match commentary. Merged work is a goal, a review is an assist, a blocker is a stoppage in play. Excited where something shipped, patient elsewhere. No real teams or players.",
+      "headings": ["Goals", "In Play", "Stoppage Time", "From the Touchline"],
+      "emoji": [":soccer:", ":goal_net:", ":stadium:", ":mega:"],
+      "closers": ["And that is full time.", "Back to the studio."]
+    },
+    {
+      "id": "weather",
+      "name": "Weather forecast",
+      "rolls": [14, 15],
+      "voice": "A cheerful forecaster reading the outlook. Shipped work is clear skies, work in progress is a system developing, a blocker is a stationary front. 'Expect', 'chance of', 'clearing by'.",
+      "headings": ["Clear Skies", "Developing Systems", "Storm Warnings", "Extended Outlook"],
+      "emoji": [":sunny:", ":partly_sunny:", ":thunder_cloud_and_rain:", ":rainbow:"],
+      "closers": ["Back to you.", "Bring a jacket."]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "rolls": [16, 16],
+      "voice": "An urgent telegram, paid by the word. Clipped phrases, articles dropped, the word STOP between thoughts. Keep every fact; drop only the small words.",
+      "headings": ["DELIVERED", "IN TRANSIT", "DELAYED", "ADVISE"],
+      "emoji": [],
+      "closers": ["END OF MESSAGE STOP", "REPLY NOT REQUIRED STOP"]
+    },
+    {
+      "id": "shakespeare",
+      "name": "Shakespeare",
+      "rolls": [17, 17],
+      "voice": "Early modern stage English, lightly: 'hath', 'doth', 'prithee', 'alas'. One flourish a line is plenty. Never a full soliloquy.",
+      "headings": ["Deeds Accomplished", "Labours Yet in Hand", "Most Grievously Delayed", "Tidings"],
+      "emoji": [":performing_arts:", ":scroll:", ":crown:", ":feather:"],
+      "closers": ["Exeunt.", "Here ends the day's account."]
+    },
+    {
+      "id": "pig-latin",
+      "name": "Pig Latin",
+      "rolls": [18, 18],
+      "voice": "The plain status run through the helper's transform. Do not rewrite it by hand: run the transform command on the plain file. Links, code, numbers, names and identifiers are left alone by it.",
+      "transform": "pig-latin",
+      "emoji": [":pig:", ":pig_nose:"],
+      "closers": ["Atthay isway allway."]
+    },
+    {
+      "id": "trailer",
+      "name": "Movie trailer",
+      "rolls": [19, 19],
+      "voice": "The deep-voiced trailer narrator. 'In a world', 'one engineer', 'this week'. Dramatic about small things, in short punchy fragments.",
+      "headings": ["Now Showing", "Coming Soon", "Delayed Indefinitely", "Post-Credits Scene"],
+      "emoji": [":clapper:", ":popcorn:", ":movie_camera:", ":star2:"],
+      "closers": ["Rated M for Merged.", "Coming soon to a thread near you."]
+    },
+    {
+      "id": "dungeon-master",
+      "name": "Natural 20: the Dungeon Master",
+      "rolls": [20, 20],
+      "voice": "A Dungeon Master narrating the party's day in second person. Shipped work is a quest completed, a review is aid given to an ally, a blocker is a gate that will not open until someone else arrives. Ability checks are welcome: 'you roll Persuasion'. Warm, a little theatrical.",
+      "headings": ["Quests Completed", "Quests in Progress", "Held at the Gate", "Rumors at the Tavern"],
+      "emoji": [":crossed_swords:", ":scroll:", ":european_castle:", ":beer:", ":game_die:"],
+      "closers": ["You take a long rest.", "Roll for initiative tomorrow."]
+    }
+  ],
+  "surges": [
+    {"id": "ducks", "name": "Every heading emoji is a duck", "brief": "Use the headings as printed: each one carries a duck."},
+    {"id": "fortune", "name": "The status ends with a fortune", "brief": "Use the fortune printed below as the closing bullet instead of the theme's own."},
+    {"id": "announce", "name": "The roll is announced", "brief": "Make the closing bullet the roll itself, for example 'Rolled a 14.'"}
+  ],
+  "fortunes": [
+    "A merge you have been waiting on will arrive from an unexpected reviewer.",
+    "The flaky test is not flaky. It is trying to tell you something.",
+    "You will find what you are looking for in the last log you check.",
+    "Someone will approve your pull request without a single comment. Be suspicious.",
+    "A meeting will end early. Use the time wisely."
+  ]
+}

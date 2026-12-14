@@ -3,6 +3,7 @@
   "sections": ["Shipped", "WIP'd", "Blocked", "Heads Up"],
   "extra_sections": [],
   "profile": "",
+  "history": "",
   "heading_style": "bold-mrkdwn",
   "link_style": "markdown",
   "max_bullets": 12,
@@ -10,5 +11,32 @@
   "stale_after_workdays": 2,
   "workdays": [1, 2, 3, 4, 5],
   "banned_phrases": [],
-  "ticket_pattern": "[A-Z][A-Z0-9]+-[0-9]+"
+  "hints": true,
+  "ticket_pattern": "[A-Z][A-Z0-9]+-[0-9]+",
+  "emoji": {
+    "_about": "mode: off, always, or sometimes (then 'chance' percent of statuses get them). One emoji per heading, drawn from that section's list, else the pool.",
+    "mode": "off",
+    "chance": 50,
+    "position": "before",
+    "pick": "random",
+    "sections": {
+      "Shipped": [":rocket:", ":ship:", ":white_check_mark:", ":tada:"],
+      "WIP'd": [":construction:", ":hammer_and_wrench:", ":hourglass_flowing_sand:"],
+      "Blocked": [":no_entry:", ":octagonal_sign:", ":brick:"],
+      "Heads Up": [":eyes:", ":mega:", ":bulb:"]
+    },
+    "pool": [":sparkles:", ":pushpin:", ":memo:"]
+  },
+  "themes": {
+    "_about": "Themes are offered, never applied unasked. 'custom' holds your own; see references/themes.md.",
+    "offer": "ask",
+    "nudge_after": 5,
+    "intensity": "pinch",
+    "emoji": true,
+    "quiet_words": ["incident", "outage", "sev1", "sev2", "postmortem", "rollback"],
+    "bonus_section": "",
+    "advantage_section": "",
+    "disabled": [],
+    "custom": []
+  }
 }

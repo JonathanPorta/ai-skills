@@ -292,7 +292,8 @@ class StandupTests(unittest.TestCase):
         changed = self.draft(GOOD + "- Late addition.\n", "late.md")
         self.success("save", changed, "--replace", "--now", "2026-01-05T23:00:00Z")
         log = json.loads((self.home / "history" / "log.json").read_text(encoding="utf-8"))
-        self.assertEqual(log, [{"date": "2026-01-05", "saved_at": "2026-01-05T23:00:00Z"}])
+        self.assertEqual(log, [{"date": "2026-01-05", "saved_at": "2026-01-05T23:00:00Z", "theme": None, "roll": None,
+                                "sections": {"Shipped": 1, "WIP'd": 1, "Blocked": 1, "Heads Up": 2}}])
         self.assertIn("Late addition", self.success("last").stdout)
 
     def test_notes_wait_in_the_inbox_until_a_status_uses_them(self):
@@ -335,6 +336,343 @@ class StandupTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn(str(Path(path).resolve()), result.stderr)
         self.rejected("copy-command", str(self.tmp / "missing.md"), pattern=r"is not a file", status=2)
+
+    # ------------------------------------------------------------ emoji
+
+    def headings(self, *args):
+        out = self.success("headings", *args).stdout.splitlines()
+        facts = dict(line.split("=", 1) for line in out if "\t" not in line)
+        lines = dict(line.split("\t", 1) for line in out if "\t" in line)
+        return facts, lines
+
+    def status_from(self, lines):
+        return "".join(f"{line}\n- One thing.\n" for line in lines.values())
+
+    def test_emoji_are_off_unless_asked_for(self):
+        facts, lines = self.headings()
+        self.assertEqual(facts["emoji"], "no")
+        self.assertEqual(list(lines.values()), ["*Shipped*", "*WIP'd*", "*Blocked*", "*Heads Up*"])
+        self.lint_fails(":rocket: *Shipped*\n- A.\n", r"emoji are switched off")
+
+    def test_always_puts_a_listed_emoji_on_every_heading_and_the_result_passes(self):
+        self.configure(emoji={"mode": "always"})
+        facts, lines = self.headings("--seed", "any")
+        self.assertEqual(facts["emoji"], "yes")
+        shipped = [":rocket:", ":ship:", ":white_check_mark:", ":tada:"]
+        self.assertIn(lines["Shipped"], [f"{emoji} *Shipped*" for emoji in shipped])
+        for label, line in lines.items():
+            self.assertRegex(line, r"^:[a-z_]+: \*" + label.replace("'", "'") + r"\*$")
+        self.success("lint", self.draft(self.status_from(lines)))
+        self.lint_fails("*Shipped*\n- A.\n", r"emoji are set to always")
+
+    def test_sometimes_follows_the_chance(self):
+        self.configure(emoji={"mode": "sometimes", "chance": 0})
+        self.assertEqual({self.headings("--seed", str(n))[0]["emoji"] for n in range(8)}, {"no"})
+        self.configure(emoji={"mode": "sometimes", "chance": 100})
+        self.assertEqual({self.headings("--seed", str(n))[0]["emoji"] for n in range(8)}, {"yes"})
+        self.configure(emoji={"mode": "sometimes", "chance": 50})
+        self.assertEqual({self.headings("--seed", str(n))[0]["emoji"] for n in range(24)}, {"yes", "no"})
+        self.success("lint", self.draft("*Shipped*\n- A.\n"))                  # either outcome is a valid status
+        self.success("lint", self.draft(":rocket: *Shipped*\n- A.\n"))
+
+    def test_the_draw_holds_for_the_day_and_a_seed_reproduces_it(self):
+        self.configure(emoji={"mode": "sometimes", "chance": 50})
+        morning = self.headings("--now", "2026-01-05T09:00:00Z")
+        evening = self.headings("--now", "2026-01-05T23:00:00Z")
+        self.assertEqual(morning, evening)
+        self.assertEqual(morning[0]["seed"], "2026-01-05")
+        days = {self.headings("--now", f"2026-01-{day:02d}T09:00:00Z")[0]["emoji"] for day in range(5, 29)}
+        self.assertEqual(days, {"yes", "no"})
+        rerolled = self.headings("--reroll")
+        self.assertRegex(rerolled[0]["seed"], r"^[0-9a-f]{8}$")
+        self.assertEqual(self.headings("--seed", rerolled[0]["seed"]), rerolled)
+
+    def test_pick_first_position_after_and_own_lists(self):
+        self.configure(emoji={"mode": "always", "pick": "first", "position": "after",
+                              "sections": {"Shipped": ["\U0001F6A2", ":tada:"]}, "pool": [":sparkles:"]})
+        _, lines = self.headings()
+        self.assertEqual(lines["Shipped"], "*Shipped* \U0001F6A2")
+        self.assertEqual(lines["Blocked"], "*Blocked* :sparkles:")
+        self.success("lint", self.draft(self.status_from(lines)))
+        self.lint_fails(self.status_from(lines).replace("*Blocked* :sparkles:", ":sparkles: *Blocked*"), r"the emoji goes after the heading")
+
+    def test_heading_emoji_must_come_from_the_lists_and_be_all_or_none(self):
+        self.configure(emoji={"mode": "sometimes"})
+        self.lint_fails(":unicorn: *Shipped*\n- A.\n", r"emoji :unicorn: is not in the list for 'Shipped'")
+        self.lint_fails(":eyes: *Shipped*\n- A.\n", r"not in the list for 'Shipped'")
+        self.lint_fails(":rocket: *Shipped*\n- A.\n*Blocked*\n- B.\n", r"on every heading or on none")
+        self.lint_fails(":rocket: *Shipped* :tada:\n- A.\n", r"one emoji per heading")
+
+    def test_an_extra_section_can_carry_an_emoji_and_text(self):
+        self.configure(extra_sections=["Migration"],
+                       emoji={"mode": "always", "sections": {"Migration": [":bar_chart:"]}, "pool": [":sparkles:"]})
+        _, lines = self.headings()
+        self.assertEqual(lines["Migration"], ":bar_chart: *Migration*")
+        text = f"{lines['Shipped']}\n- A.\n{lines['Migration']}: 75 of 76 up\n- One host is over its limit.\n"
+        self.success("lint", self.draft(text))
+
+    def test_renamed_sections_fall_back_to_the_pool(self):
+        self.configure(sections=["Done", "Doing"], emoji={"mode": "always", "pool": [":sparkles:"]})
+        _, lines = self.headings()
+        self.assertEqual(lines, {"Done": ":sparkles: *Done*", "Doing": ":sparkles: *Doing*"})
+
+    def test_bad_emoji_settings_are_reported_without_a_traceback(self):
+        cases = (
+            ({"mode": "loud"}, r"emoji 'mode' must be one of"),
+            ({"chance": 101}, r"from 0 to 100"),
+            ({"chance": True}, r"from 0 to 100"),
+            ({"position": "middle"}, r"must be before or after"),
+            ({"pick": "best"}, r"must be random or first"),
+            ({"colour": "blue"}, r"unknown emoji setting 'colour'"),
+            ({"pool": ["rocket"]}, r"each a :shortcode: or the emoji character"),
+            ({"sections": {"Shipped": []}}, r"each a :shortcode:"),
+            ({"sections": {"Done": [":tada:"]}}, r"'Done', which is not a section heading"),
+            ({"mode": "always", "sections": {}, "pool": []}, r"none to choose from for 'Shipped'"),
+        )
+        for settings, pattern in cases:
+            with self.subTest(settings=settings):
+                self.configure(emoji=settings)
+                self.rejected("headings", pattern=pattern, status=2)
+        self.configure(emoji="yes")
+        self.rejected("headings", pattern=r"'emoji' must be an object", status=2)
+
+    # ------------------------------------------------------------ themes and dice
+
+    def facts(self, *args):
+        out = self.success(*args).stdout.splitlines()
+        return dict(line.split("=", 1) for line in out if "=" in line and "\t" not in line and not line.startswith(("==", "-")))
+
+    def themed(self, theme, *extra):
+        out = self.success("headings", "--theme", theme, "--seed", "fixed", *extra).stdout.splitlines()
+        return dict(line.split("\t", 1) for line in out if "\t" in line)
+
+    def test_the_die_has_a_theme_on_every_face(self):
+        listing = [line.split("\t") for line in self.success("theme").stdout.splitlines()]
+        faces = []
+        for _, where, _ in listing:
+            low, _, high = where.partition("-")
+            faces += list(range(int(low), int(high or low) + 1))
+        self.assertEqual(sorted(faces), list(range(1, 21)))
+        self.assertEqual(listing[0][0], "bureaucrat")
+        self.assertEqual(listing[-1][:2], ["dungeon-master", "20"])
+
+    def test_every_built_in_theme_gives_a_brief_and_headings_that_pass(self):
+        for theme, _, _ in (line.split("\t") for line in self.success("theme").stdout.splitlines()):
+            with self.subTest(theme=theme):
+                brief = self.success("theme", theme, "--seed", "fixed").stdout
+                self.assertIn("== voice\n", brief)
+                self.assertIn("== rules that hold in every theme", brief)
+                lines = self.themed(theme)
+                self.assertEqual(list(lines), ["Shipped", "WIP'd", "Blocked", "Heads Up"])
+                draft = self.draft(self.status_from(lines), f"{theme}.md")
+                self.success("lint", draft, "--theme", theme)
+
+    def test_a_roll_is_reproducible_and_shows_its_working(self):
+        path = self.draft(GOOD)                                   # one item in Shipped, one in Blocked
+        first = self.facts("roll", path, "--seed", "s6")
+        self.assertEqual(first, self.facts("roll", path, "--seed", "s6"))
+        self.assertEqual((first["rolls"], first["modifier"], first["total"], first["theme"]), ("5", "1", "6", "nature"))
+        self.assertEqual(first["advantage"], "no")
+        self.assertEqual(first["say"], "Rolled 1d20: 5, +1 for 1 in Shipped = 6. Nature documentary.")
+        self.assertRegex(self.facts("roll", path)["seed"], r"^[0-9a-f]{16}$")
+
+    def test_the_bonus_is_capped_and_never_reaches_a_special_face(self):
+        many = "*Shipped*\n" + "- A thing. Merged.\n" * 6 + "*Blocked*\n- Waiting on the vendor.\n"
+        rolled = self.facts("roll", self.draft(many), "--seed", "s1")
+        self.assertEqual((rolled["natural"], rolled["modifier"], rolled["total"], rolled["theme"]), ("19", "3", "19", "trailer"))
+        low = self.facts("roll", self.draft(many), "--seed", "s5")
+        self.assertEqual((low["natural"], low["total"], low["theme"]), ("2", "5", "noir"))
+
+    def test_nothing_blocked_rolls_with_advantage(self):
+        rolled = self.facts("roll", self.draft("*Shipped*\n- One thing. Merged.\n"), "--seed", "s5")
+        self.assertEqual((rolled["advantage"], rolled["rolls"], rolled["natural"]), ("yes", "2,4", "4"))
+        self.assertIn("with advantage (nothing in Blocked): 2 and 4, kept 4", rolled["say"])
+
+    def test_natural_twenty_and_natural_one_are_special(self):
+        path = self.draft(GOOD)
+        top = self.facts("roll", path, "--seed", "s2")
+        self.assertEqual((top["natural"], top["total"], top["theme"], top["inspiration"]), ("20", "20", "dungeon-master", "1"))
+        self.assertIn("A natural 20.", top["say"])
+        bottom = self.facts("roll", path, "--seed", "s15")
+        self.assertEqual((bottom["natural"], bottom["total"], bottom["theme"]), ("1", "1", "bureaucrat"))
+
+    def test_inspiration_is_earned_by_a_twenty_and_spent_by_a_reroll(self):
+        path = self.draft(GOOD)
+        self.rejected("roll", path, "--reroll", pattern=r"no inspiration banked", status=2)
+        self.facts("roll", path, "--seed", "s2")
+        again = self.facts("roll", path, "--reroll", "--seed", "s6")
+        self.assertEqual(again["inspiration"], "0")
+        self.rejected("roll", path, "--reroll", pattern=r"no inspiration banked", status=2)
+
+    def test_a_serious_status_is_not_offered_a_theme(self):
+        path = self.draft(GOOD.replace("Out Friday 01-09.", "Postmortem for Monday's outage is Friday."))
+        hushed = self.facts("roll", path, "--seed", "s6")
+        self.assertEqual(hushed["quiet"], "yes")
+        self.assertNotIn("theme", hushed)
+        self.assertEqual(self.facts("roll", path, "--force", "--seed", "s6")["theme"], "nature")
+
+    def test_a_surge_is_reported_with_the_roll(self):
+        rolled = self.facts("roll", self.draft(GOOD), "--seed", "s7")
+        self.assertIn(rolled["surge"], ("ducks", "fortune", "announce"))
+        self.assertIn("Wild magic surge", rolled["say"])
+        ducks = self.themed("pirate", "--surge", "ducks")
+        self.assertEqual(set(line.split(" ")[0] for line in ducks.values()), {":duck:"})
+        self.success("lint", self.draft(self.status_from(ducks)), "--theme", "pirate", "--surge", "ducks")
+
+    def test_disabled_and_custom_themes_change_the_table(self):
+        space = {"id": "space-opera", "name": "Space opera", "voice": "Grand and operatic.", "rolls": [4, 5],
+                 "headings": ["Victories", "Campaigns", "Sieges", "Dispatches"], "emoji": ["\U0001FA90"], "closers": ["Onward."]}
+        self.configure(themes={"disabled": ["nature"], "custom": [space]})
+        path = self.draft(GOOD)
+        self.assertEqual(self.facts("roll", path, "--seed", "s6")["theme"], "patch-notes")     # 6 is empty, next face up
+        self.assertEqual(self.facts("roll", path, "--seed", "s5")["theme"], "pirate")           # 2 + 1 = 3
+        listing = self.success("theme").stdout
+        self.assertIn("space-opera\t4-5\tSpace opera", listing)
+        self.assertIn("noir\toff the die", listing)
+        self.assertIn("nature\toff the die", listing)
+        lines = self.themed("space-opera")
+        self.assertEqual(lines["Blocked"], "\U0001FA90 *Sieges*")
+        self.success("lint", self.draft(self.status_from(lines)), "--theme", "space-opera")
+        self.rejected("theme", "no-such-theme", pattern=r"no theme called 'no-such-theme'", status=2)
+
+    def test_theme_emoji_can_be_switched_off_and_odd_section_counts_keep_their_names(self):
+        self.configure(themes={"emoji": False})
+        self.assertEqual(self.themed("pirate")["Shipped"], "*Plunder Aboard*")
+        self.configure(sections=["Done", "Doing"])
+        lines = self.themed("pirate")                       # two sections: the theme's four names do not fit, its emoji still do
+        self.assertEqual(list(lines), ["Done", "Doing"])
+        self.assertRegex(lines["Done"], r"^:[a-z_]+: \*Done\*$")
+
+    def test_a_themed_draft_is_held_to_its_theme_and_to_its_plain_twin(self):
+        plain = self.draft(GOOD, "plain.md")
+        lines = self.themed("noir")
+        themed = GOOD
+        for label, line in lines.items():
+            themed = themed.replace(f"*{label}*", line)
+        themed = themed.replace("- Out Friday 01-09.", "- Out Friday 01-09.\n- Case notes end here.")
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "noir", "--plain", plain)
+        self.lint_fails(themed, r"not a known section heading|heading must be written")        # plain rules reject it
+        self.rejected("lint", plain, "--theme", "noir", pattern=r"error", status=1)            # and the theme rejects plain headings
+        cases = (
+            (f"([billing-api#412]({PULL}))", "", r"lost the link billing-api#412"),
+            ("14:20 UTC", "this afternoon", r"lost the number 14"),
+            ("Tue 01-06", "Tuesday", r"lost the number 01"),
+            ("- Out Friday 01-09.", f"- Out Friday 01-09. See [ledger#77](https://git.example.com/platform/ledger/issues/77).", r"has a link the plain one does not"),
+        )
+        for old, new, pattern in cases:
+            with self.subTest(old=old):
+                self.assertIn(old, themed)
+                broken = self.draft(themed.replace(old, new), "broken.md")
+                self.rejected("lint", broken, "--theme", "noir", "--plain", plain, pattern=pattern, status=1)
+
+    def test_pig_latin_is_done_by_rule_and_leaves_facts_alone(self):
+        text = (f"*Shipped*\n- [PAY-1203]({TICKET}) (Done): Reviewed the quick retry for Grace in `billing-api` "
+                f"([billing-api#412]({PULL})). Merged 14:20 UTC, yes.\n*Heads Up*\n- Out Friday 01-09.\n")
+        plain = self.draft(text, "plain.md")
+        out = self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout
+        self.assertIn(f"- [PAY-1203]({TICKET}) (Done): Eviewedray ethay ickquay etryray orfay Grace inway `billing-api` "
+                      f"([billing-api#412]({PULL})). Ergedmay 14:20 UTC, esyay.", out)
+        self.assertIn("- Outway Friday 01-09.", out)
+        self.assertRegex(out.splitlines()[0], r"^:pig(_nose)?: \*Shipped\*$")
+        self.success("lint", self.draft(out, "pig.md"), "--theme", "pig-latin", "--plain", plain)
+
+    def test_a_themed_status_is_saved_beside_its_plain_twin(self):
+        plain = self.draft(GOOD, "plain.md")
+        themed_text = GOOD
+        for label, line in self.themed("telegram").items():
+            themed_text = themed_text.replace(f"*{label}*", line)
+        themed = self.draft(themed_text, "themed.md")
+        self.rejected("save", plain, "--themed", themed, pattern=r"needs both --themed FILE and --theme ID", status=2)
+        broken = self.draft(themed_text.replace("14:20", "two"), "broken.md")
+        self.rejected("save", plain, "--themed", broken, "--theme", "telegram", pattern=r"lost the number 14", status=1)
+        self.assertFalse((self.home / "history").exists())
+        self.success("save", plain, "--themed", themed, "--theme", "telegram", "--roll", "16", "--now", "2026-01-05T22:00:00Z")
+        history = self.home / "history"
+        self.assertEqual((history / "2026-01-05.md").read_text(encoding="utf-8"), GOOD)
+        self.assertIn("*DELIVERED*", (history / "2026-01-05.themed.md").read_text(encoding="utf-8"))
+        entry = json.loads((history / "log.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((entry["theme"], entry["roll"], entry["sections"]), ("telegram", 16, {"Shipped": 1, "WIP'd": 1, "Blocked": 1, "Heads Up": 1}))
+        self.assertEqual(self.success("last").stdout, GOOD)                    # carry-over reads the plain one
+        self.success("save", plain, "--replace", "--now", "2026-01-05T23:00:00Z")
+        self.assertFalse((history / "2026-01-05.themed.md").exists())
+
+    def test_the_nudge_comes_after_a_run_of_plain_statuses(self):
+        plain = self.draft(GOOD, "plain.md")
+        themed_text = GOOD
+        for label, line in self.themed("telegram").items():
+            themed_text = themed_text.replace(f"*{label}*", line)
+        themed = self.draft(themed_text, "themed.md")
+        self.assertEqual(self.facts("window", "--now", "2026-01-05T15:00:00Z")["nudge"], "no")     # nothing saved yet
+        for day in range(5, 9):
+            self.success("save", plain, "--now", f"2026-01-{day:02d}T22:00:00Z")
+        window = self.facts("window", "--now", "2026-01-09T15:00:00Z")
+        self.assertEqual((window["statuses_since_theme"], window["nudge"]), ("4", "no"))
+        self.success("save", plain, "--now", "2026-01-09T22:00:00Z")
+        window = self.facts("window", "--now", "2026-01-12T15:00:00Z")
+        self.assertEqual((window["statuses_since_theme"], window["nudge"]), ("5", "yes"))
+        self.success("save", plain, "--themed", themed, "--theme", "telegram", "--now", "2026-01-12T22:00:00Z")
+        window = self.facts("window", "--now", "2026-01-13T15:00:00Z")
+        self.assertEqual((window["statuses_since_theme"], window["nudge"]), ("0", "no"))
+        self.configure(themes={"offer": "never", "nudge_after": 1})
+        self.success("save", plain, "--now", "2026-01-13T22:00:00Z")
+        self.assertEqual(self.facts("window", "--now", "2026-01-14T15:00:00Z")["nudge"], "no")
+
+    def test_history_can_live_in_a_folder_the_user_chose(self):
+        vault = self.tmp / "notes" / "Status History"
+        self.configure(history=str(vault))
+        self.success("init")
+        self.assertFalse((self.home / "history").exists())
+        self.success("save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z")
+        self.assertEqual((vault / "2026-01-05.md").read_text(encoding="utf-8"), GOOD)
+        self.assertTrue((vault / "log.json").is_file())
+        window = self.facts("window", "--now", "2026-01-06T15:00:00Z")
+        self.assertEqual((window["history"], window["last"]), (str(vault), str(vault / "2026-01-05.md")))
+        self.assertEqual(self.success("last").stdout, GOOD)
+
+    def test_bad_theme_settings_are_reported_without_a_traceback(self):
+        good = {"id": "space-opera", "name": "Space opera", "voice": "Grand."}
+        cases = (
+            ({"offer": "always"}, r"themes 'offer' must be ask or never"),
+            ({"nudge_after": 0}, r"'nudge_after' must be a whole number"),
+            ({"intensity": "maximum"}, r"'intensity' must be one of"),
+            ({"emoji": "yes"}, r"themes 'emoji' must be true or false"),
+            ({"bonus_section": "Nope"}, r"must be one of your section headings"),
+            ({"volume": 11}, r"unknown themes setting 'volume'"),
+            ({"custom": [dict(good, id="Space Opera")]}, r"needs an 'id' in kebab-case"),
+            ({"custom": [dict(good, voice=" ")]}, r"needs a non-empty 'voice'"),
+            ({"custom": [dict(good, rolls=[5, 4])]}, r"'rolls' must be \[low, high\]"),
+            ({"custom": [dict(good, rolls=[0, 21])]}, r"'rolls' must be \[low, high\]"),
+            ({"custom": [dict(good, emoji=["rocket"])]}, r"'emoji' must be a list of emoji"),
+            ({"custom": [dict(good, transform="rot13")]}, r"'transform' can only be"),
+            ({"custom": [dict(good, colour="blue")]}, r"unknown key 'colour'"),
+        )
+        for settings, pattern in cases:
+            with self.subTest(settings=settings):
+                self.configure(themes=settings)
+                self.rejected("theme", pattern=pattern, status=2)
+        self.configure(themes={"disabled": [theme.split("\t")[0] for theme in
+                                            "bureaucrat pirate noir nature patch-notes captains-log commentator weather telegram shakespeare pig-latin trailer dungeon-master".split()]})
+        self.rejected("roll", self.draft(GOOD), pattern=r"every theme is disabled", status=2)
+
+    def test_hints_tell_the_user_what_they_can_say(self):
+        plain = self.success("hints").stdout
+        self.assertIn("Things you can say:", plain)
+        self.assertIn('"give it a theme" or "roll for it"', plain)
+        self.assertIn('"note for my status: ..."', plain)
+        self.assertNotIn("inspiration", plain)
+        themed = self.success("hints", "--theme", "pirate").stdout
+        self.assertIn('"pinch", "seasoned" or "full send"', themed)
+        self.assertNotIn('"give it a theme" or "roll for it"', themed)
+        self.facts("roll", self.draft(GOOD), "--seed", "s2")                       # a natural 20 banks one
+        self.assertIn("1 banked from a natural 20", self.success("hints").stdout)
+        self.configure(themes={"offer": "never"})
+        quiet = self.success("hints").stdout
+        self.assertNotIn("theme", quiet)
+        self.assertIn('"it is posted"', quiet)
+        self.configure(hints=False)
+        self.assertEqual(self.success("hints").stdout, "")
+        self.configure(hints="no")
+        self.rejected("hints", pattern=r"'hints' must be true or false", status=2)
 
     # ------------------------------------------------------------ the skill stays generic
 

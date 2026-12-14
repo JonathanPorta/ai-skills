@@ -18,11 +18,16 @@ It never overwrites a file that is already there.
   config.json            settings (optional)
   profile.md             the profile, unless config.json points elsewhere
   inbox.md               notes waiting for the next status
-  history/
-    2026-01-05.md        each status as posted
+  state.json             banked inspiration for the dice
+  history/               or wherever "history" in config.json points
+    2026-01-05.md        each status as posted (the plain one, when it was themed)
+    2026-01-05.themed.md the themed version, when there was one
     2026-01-05.inbox.md  the notes that status used
-    log.json             when each status was saved; the reporting window starts from the latest
+    log.json             per status: when it was saved, items per section, theme and roll
 ```
+
+The reporting window starts from the latest entry in `log.json`. The item counts
+are kept so that streaks can be worked out later without re-reading old statuses.
 
 ## config.json
 
@@ -34,6 +39,7 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `sections` | `["Shipped", "WIP'd", "Blocked", "Heads Up"]` | The headings, in the order they must appear. Rename them here. |
 | `extra_sections` | `[]` | Headings allowed after the main ones, for example a recurring metric. An extra heading may carry text after a colon. |
 | `profile` | `""` | Path to the profile. `~` expands. Empty means `profile.md` in the home. Point it into a notes folder to keep the profile with your notes. |
+| `history` | `""` | Folder for posted statuses. `~` expands. Empty means `history/` in the home. Point it into a notes folder to keep your statuses with your notes. |
 | `heading_style` | `"bold-mrkdwn"` | `bold-mrkdwn` writes `*Shipped*`, which Slack shows as bold. `bold-markdown` writes `**Shipped**`. `plain` writes `Shipped`. |
 | `link_style` | `"markdown"` | `markdown` writes `[text](url)`. `mrkdwn` writes `<url|text>`, for text sent through an API instead of pasted. |
 | `max_bullets` | `12` | More top-level items than this is a warning. |
@@ -41,7 +47,11 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `stale_after_workdays` | `2` | A review request older than this many working days is Blocked, not WIP'd. |
 | `workdays` | `[1, 2, 3, 4, 5]` | ISO weekday numbers, Monday is 1. Used when there is no saved status yet and to count working days. |
 | `banned_phrases` | `[]` | Phrases that fail the check, matched without regard to case. |
+| `hints` | `true` | After each draft, list what you can say next ("give it a theme", "note for my status: ..."). Set `false` once you know them. |
 | `ticket_pattern` | `"[A-Z][A-Z0-9]+-[0-9]+"` | What a ticket key looks like. Link text of this shape must open that ticket. |
+
+| `emoji` | off | Emoji on headings: `mode`, `chance`, `position`, `pick`, `sections`, `pool`. See [emoji, themes and dice](themes.md). |
+| `themes` | offered | Themes and the die: `offer`, `nudge_after`, `intensity`, `emoji`, `quiet_words`, `bonus_section`, `advantage_section`, `disabled`, `custom`. See [emoji, themes and dice](themes.md). |
 
 Pick `heading_style` and `link_style` by pasting one draft into your chat client
 and looking at the result. Clients differ in which Markdown they convert on paste.
