@@ -2,3 +2,5 @@ interface:
   display_name: "Inspect OpenDesign"
   short_description: "Inspect project runs and retrieve design archives"
   default_prompt: "Use $inspect-opendesign to check my local OpenDesign projects and find the latest handoff and checkpoint ZIPs."
+  icon_small: "assets/icon.svg"
+  icon_large: "assets/icon.svg"
