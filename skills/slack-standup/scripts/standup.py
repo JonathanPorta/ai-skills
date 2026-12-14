@@ -61,8 +61,16 @@ DEFAULTS = {
         "disabled": [],
         "custom": [],
     },
+    "occasions": {
+        "apply": "offer",
+        "emoji": True,
+        "enabled": [],
+        "disabled": [],
+        "custom": [],
+    },
+    "setup_done": False,
 }
-NESTED = ("emoji", "themes")
+NESTED = ("emoji", "themes", "occasions")
 INTENSITIES = ("pinch", "seasoned", "full")
 TRANSFORMS = ("pig-latin",)
 SURGE_CHANCE = 0.05
@@ -101,17 +109,27 @@ def home_dir(args: argparse.Namespace) -> Path:
     return Path(raw).expanduser()
 
 
-def load_config(home: Path) -> dict:
-    config = copy.deepcopy(DEFAULTS)
-    path = home / "config.json"
+def read_settings(path: Path) -> dict:
+    """config.json as written, or {} when there is none."""
     if not path.exists():
-        return validate_config(config, path, emoji_sections_given=False)
+        return {}
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise Problem(f"{path} is not valid JSON: {error}") from error
     if not isinstance(loaded, dict):
         raise Problem(f"{path} must hold one JSON object")
+    return loaded
+
+
+def load_config(home: Path) -> dict:
+    path = home / "config.json"
+    return config_from(read_settings(path), path)
+
+
+def config_from(loaded: dict, path: Path) -> dict:
+    """The defaults with the user's settings laid over them, checked."""
+    config = copy.deepcopy(DEFAULTS)
     for key, value in loaded.items():
         if key.startswith("_"):          # room for a comment
             continue
@@ -206,6 +224,89 @@ def check_theme(theme, where: str) -> dict:
     return theme
 
 
+def iso_day(value, where: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError) as error:
+        raise Problem(f"{where} must be a date like 2027-06-24") from error
+
+
+def check_when(when, where: str) -> None:
+    """One of five ways to say when an occasion is."""
+    whole = lambda value, low, high: isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+    if not isinstance(when, dict) or not when:
+        raise Problem(f"{where}: 'when' must say when it is; see references/occasions.md")
+    keys = set(when)
+    if keys == {"month", "day"} and whole(when["month"], 1, 12) and whole(when["day"], 1, 31):
+        return
+    if keys == {"date"}:
+        iso_day(when["date"], f"{where}: 'date'")
+        return
+    if keys == {"from", "to"}:
+        if iso_day(when["from"], f"{where}: 'from'") > iso_day(when["to"], f"{where}: 'to'"):
+            raise Problem(f"{where}: 'from' is after 'to'")
+        return
+    if keys == {"nth_weekday"} and isinstance(when["nth_weekday"], dict):
+        rule = when["nth_weekday"]
+        if set(rule) == {"month", "weekday", "n"} and whole(rule["month"], 1, 12) and whole(rule["weekday"], 1, 7) and (whole(rule["n"], 1, 5) or rule["n"] == -1):
+            return
+    if keys == {"weekday_day"} and isinstance(when["weekday_day"], dict):
+        rule = when["weekday_day"]
+        if set(rule) == {"weekday", "day"} and whole(rule["weekday"], 1, 7) and whole(rule["day"], 1, 31):
+            return
+    raise Problem(f"{where}: 'when' is not one of the five forms; see references/occasions.md")
+
+
+def check_occasion(occasion, where: str, theme_ids: set[str]) -> dict:
+    known = {"id", "name", "when", "lead_days", "after_days", "emoji", "flavor", "countdown", "theme", "default"}
+    if not isinstance(occasion, dict):
+        raise Problem(f"{where} must be an object")
+    for key in occasion:
+        if not key.startswith("_") and key not in known:
+            raise Problem(f"{where}: unknown key '{key}' (known: {', '.join(sorted(known))})")
+    if not isinstance(occasion.get("id"), str) or not SLUG.fullmatch(occasion["id"]):
+        raise Problem(f"{where} needs an 'id' in kebab-case, for example world-cup")
+    where = f"{where} '{occasion['id']}'"
+    if not isinstance(occasion.get("name"), str) or not occasion["name"].strip():
+        raise Problem(f"{where} needs a non-empty 'name'")
+    check_when(occasion.get("when"), where)
+    for key in ("lead_days", "after_days"):
+        value = occasion.get(key, 0)
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 366:
+            raise Problem(f"{where}: '{key}' must be a whole number of days")
+    emoji = occasion.get("emoji", [])
+    if not isinstance(emoji, list) or not all(isinstance(item, str) and EMOJI.fullmatch(item) for item in emoji):
+        raise Problem(f"{where}: 'emoji' must be a list of emoji, each a :shortcode: or the emoji character itself")
+    if not isinstance(occasion.get("flavor", ""), str):
+        raise Problem(f"{where}: 'flavor' must be text")
+    if not isinstance(occasion.get("countdown", False), bool):
+        raise Problem(f"{where}: 'countdown' must be true or false")
+    if occasion.get("theme") is not None and occasion["theme"] not in theme_ids:
+        raise Problem(f"{where}: 'theme' names '{occasion['theme']}', which is not a theme")
+    return occasion
+
+
+def validate_occasions(config: dict, path: Path) -> None:
+    occasions = config["occasions"]
+    if occasions["apply"] not in ("offer", "auto", "off"):
+        raise Problem(f"{path}: occasions 'apply' must be offer, auto or off")
+    if not isinstance(occasions["emoji"], bool):
+        raise Problem(f"{path}: occasions 'emoji' must be true or false")
+    for key in ("enabled", "disabled"):
+        if not isinstance(occasions[key], list) or not all(isinstance(item, str) and item.strip() for item in occasions[key]):
+            raise Problem(f"{path}: occasions '{key}' must be a list of occasion ids")
+    if not isinstance(occasions["custom"], list):
+        raise Problem(f"{path}: occasions 'custom' must be a list of occasions")
+    theme_ids = {theme["id"] for theme in load_pack()["themes"]} | {theme.get("id") for theme in config["themes"]["custom"] if isinstance(theme, dict)}
+    for index, occasion in enumerate(occasions["custom"]):
+        check_occasion(occasion, f"{path}: occasions 'custom' entry {index + 1}", theme_ids)
+    known = {occasion["id"] for occasion in load_occasions()} | {occasion["id"] for occasion in occasions["custom"]}
+    for key in ("enabled", "disabled"):
+        for name in occasions[key]:
+            if name not in known:
+                raise Problem(f"{path}: occasions '{key}' names '{name}', which is not an occasion (known: {', '.join(sorted(known))})")
+
+
 def validate_themes(config: dict, path: Path) -> None:
     themes = config["themes"]
     if themes["offer"] not in ("ask", "never"):
@@ -266,6 +367,9 @@ def validate_config(config: dict, path: Path, emoji_sections_given: bool = False
         raise Problem(f"{path}: 'hints' must be true or false")
     validate_emoji(config, path, emoji_sections_given)
     validate_themes(config, path)
+    validate_occasions(config, path)
+    if not isinstance(config["setup_done"], bool):
+        raise Problem(f"{path}: 'setup_done' must be true or false")
     return config
 
 
@@ -433,26 +537,198 @@ def theme_for(table: dict[int, dict], total: int) -> dict:
     raise Problem("every theme is disabled; there is nothing to roll for")
 
 
-def themed_config(config: dict, theme: dict, surge: str | None = None) -> dict:
-    """The settings a themed draft is checked against: the theme's heading names and its emoji."""
+def themed_config(config: dict, theme: dict | None = None, surge: str | None = None, occasion: dict | None = None) -> dict:
+    """The settings a dressed-up draft is checked against: a theme's heading names, and the emoji of the theme and the occasion."""
     themed = copy.deepcopy(config)
-    names = theme.get("headings") or []
+    names = (theme or {}).get("headings") or []
     if names and len(names) == len(config["sections"]):
         renamed = dict(zip(config["sections"], names))
         themed["sections"] = list(names)
         themed["emoji"]["sections"] = {renamed.get(label, label): choices
                                        for label, choices in config["emoji"]["sections"].items()}
-    pool = [":duck:"] if surge == "ducks" else list(theme.get("emoji") or [])
-    if pool and config["themes"]["emoji"]:
+    pool: list[str] = []
+    if surge == "ducks":
+        pool = [":duck:"]
+    else:
+        if theme and config["themes"]["emoji"]:
+            pool += list(theme.get("emoji") or [])
+        if occasion and config["occasions"]["emoji"]:
+            pool += [token for token in occasion.get("emoji") or [] if token not in pool]
+    if pool:
         own = {label: choices for label, choices in themed["emoji"]["sections"].items() if label in config["extra_sections"]}
         themed["emoji"].update({"mode": "always", "pick": "random", "sections": own, "pool": pool})
     return themed
 
 
-def themed_headings(config: dict, theme: dict, surge: str | None, seed: str) -> list[tuple[str, str]]:
-    """(the user's own section label, the heading line to write) for a themed status."""
-    _, lines = draw_headings(themed_config(config, theme, surge), seed)
+def themed_headings(config: dict, theme: dict | None, surge: str | None, seed: str, occasion: dict | None = None) -> list[tuple[str, str]]:
+    """(the user's own section label, the heading line to write) for a themed or festive status."""
+    _, lines = draw_headings(themed_config(config, theme, surge, occasion), seed)
     return [(label, line) for label, (_, line) in zip(config["sections"] + config["extra_sections"], lines)]
+
+
+# ---------------------------------------------------------------- occasions
+
+def load_occasions() -> list[dict]:
+    return json.loads((ASSETS / "occasions.json").read_text(encoding="utf-8"))["occasions"]
+
+
+def all_occasions(config: dict) -> list[tuple[dict, bool]]:
+    """(occasion, is it on) for the built-in ones and the user's. A custom one with a built-in id replaces it."""
+    settings = config["occasions"]
+    known = {occasion["id"]: (occasion, bool(occasion.get("default")) or occasion["id"] in settings["enabled"]) for occasion in load_occasions()}
+    for custom in settings["custom"]:
+        known[custom["id"]] = (custom, True)
+    return [(occasion, on and occasion["id"] not in settings["disabled"]) for occasion, on in known.values()]
+
+
+def find_occasion(config: dict, occasion_id: str) -> dict:
+    for occasion, _ in all_occasions(config):
+        if occasion["id"] == occasion_id:
+            return occasion
+    raise Problem(f"no occasion called '{occasion_id}' (known: {', '.join(occasion['id'] for occasion, _ in all_occasions(config))})")
+
+
+def nth_weekday(year: int, month: int, weekday: int, n: int) -> date | None:
+    days = [date(year, month, day) for day in range(1, 32) if valid_day(year, month, day) and date(year, month, day).isoweekday() == weekday]
+    try:
+        return days[n - 1] if n > 0 else days[n]
+    except IndexError:
+        return None
+
+
+def valid_day(year: int, month: int, day: int) -> bool:
+    try:
+        date(year, month, day)
+        return True
+    except ValueError:
+        return False
+
+
+def spans(when: dict, today: date) -> list[tuple[date, date]]:
+    """The (first day, last day) candidates of an occasion around today."""
+    years = (today.year - 1, today.year, today.year + 1)
+    if "date" in when:
+        day = date.fromisoformat(when["date"])
+        return [(day, day)]
+    if "from" in when:
+        return [(date.fromisoformat(when["from"]), date.fromisoformat(when["to"]))]
+    if "nth_weekday" in when:
+        rule = when["nth_weekday"]
+        found = [nth_weekday(year, rule["month"], rule["weekday"], rule["n"]) for year in years]
+        return [(day, day) for day in found if day]
+    if "weekday_day" in when:
+        rule = when["weekday_day"]
+        return [(date(year, month, rule["day"]), date(year, month, rule["day"])) for year in years for month in range(1, 13)
+                if valid_day(year, month, rule["day"]) and date(year, month, rule["day"]).isoweekday() == rule["weekday"]]
+    return [(date(year, when["month"], when["day"]), date(year, when["month"], when["day"])) for year in years
+            if valid_day(year, when["month"], when["day"])]
+
+
+def occasion_now(occasion: dict, today: date) -> dict | None:
+    """How an occasion stands today, or None when it is not on."""
+    lead, after = occasion.get("lead_days", 0), occasion.get("after_days", 0)
+    for first, last in spans(occasion["when"], today):
+        if first - timedelta(days=lead) <= today <= last + timedelta(days=after):
+            until = (first - today).days
+            if until > 0:
+                phrase = "tomorrow" if until == 1 else f"in {until} days"
+            elif today > last:
+                gone = (today - last).days
+                phrase = "yesterday" if gone == 1 else f"{gone} days ago"
+            elif last > first:
+                phrase = f"day {(today - first).days + 1} of {(last - first).days + 1}"
+            else:
+                phrase = "today"
+            countdown = ""
+            if occasion.get("countdown") and until > 0:
+                countdown = f"{occasion['name']}: {until} day{'s' if until != 1 else ''} to go"
+            elif occasion.get("countdown") and first <= today <= last:
+                countdown = f"{occasion['name']} is today" if last == first else f"{occasion['name']}: {phrase}"
+            return {"first": first, "last": last, "until": max(until, 0), "phrase": phrase, "countdown": countdown}
+    return None
+
+
+def active_occasions(config: dict, today: date) -> list[tuple[dict, dict]]:
+    if config["occasions"]["apply"] == "off":
+        return []
+    found = [(occasion, occasion_now(occasion, today)) for occasion, on in all_occasions(config) if on]
+    return sorted([(occasion, state) for occasion, state in found if state], key=lambda pair: (pair[1]["until"], pair[0]["id"]))
+
+
+def command_occasions(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Print the occasions that are on today, or every known one with --all."""
+    today = now_utc(args).date()
+    if args.all:
+        for occasion, on in all_occasions(config):
+            state = occasion_now(occasion, today)
+            print(f"{occasion['id']}\t{'on' if on else 'off'}\t{occasion['name']}\t{state['phrase'] if state else ''}")
+        return 0
+    found = active_occasions(config, today)
+    print(f"apply={config['occasions']['apply']}")
+    print(f"active={len(found)}")
+    for occasion, state in found:
+        print("--")
+        print(f"occasion={occasion['id']}")
+        print(f"name={occasion['name']}")
+        print(f"when={state['phrase']}")
+        print(f"date={state['first'].isoformat()}" + (f" to {state['last'].isoformat()}" if state["last"] != state["first"] else ""))
+        if state["countdown"]:
+            print(f"countdown={state['countdown']}")
+        if occasion.get("emoji") and config["occasions"]["emoji"]:
+            print(f"emoji={' '.join(occasion['emoji'])}")
+        if occasion.get("theme"):
+            print(f"theme={occasion['theme']}")
+        if occasion.get("flavor"):
+            print(f"flavor={occasion['flavor']}")
+    return 0
+
+
+def merge_settings(base: dict, fragment: dict) -> dict:
+    """Lay a fragment over settings: objects merge key by key, anything else replaces, null removes."""
+    merged = dict(base)
+    for key, value in fragment.items():
+        if value is None:
+            merged.pop(key, None)
+        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge_settings(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def command_configure(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Merge a JSON fragment into config.json. The result is checked first; a bad fragment changes nothing."""
+    try:
+        fragment = json.loads(read_draft(Path(args.merge)))
+    except ValueError as error:
+        raise Problem(f"{args.merge} is not valid JSON: {error}") from error
+    if not isinstance(fragment, dict):
+        raise Problem(f"{args.merge} must hold one JSON object")
+    path = home / "config.json"
+    before = read_settings(path)
+    merged = merge_settings(before, fragment)
+    config_from(merged, path)
+    home.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    changed = sorted(key for key in set(before) | set(merged) if before.get(key) != merged.get(key))
+    print(f"updated {path}: {', '.join(changed) if changed else 'nothing changed'}")
+    return 0
+
+
+def command_setup(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Print where the user's setup stands, for the interview that fills it in."""
+    today = now_utc(args).date()
+    print(f"setup_done={'yes' if config['setup_done'] else 'no'}")
+    print(f"profile={profile_path(home, config)}")
+    print(f"profile_exists={'yes' if profile_path(home, config).is_file() else 'no'}")
+    print(f"history={history_dir(home, config)}")
+    print(f"emoji={config['emoji']['mode']}" + (f" ({config['emoji']['chance']}% of statuses)" if config["emoji"]["mode"] == "sometimes" else ""))
+    print(f"themes={config['themes']['offer']}, {config['themes']['intensity']}, nudge after {config['themes']['nudge_after']}")
+    print(f"occasions={config['occasions']['apply']}")
+    print("occasions_on=" + ", ".join(occasion["id"] for occasion, on in all_occasions(config) if on))
+    print("occasions_off=" + ", ".join(occasion["id"] for occasion, on in all_occasions(config) if not on))
+    print("active_today=" + ", ".join(occasion["id"] for occasion, _ in active_occasions(config, today)))
+    return 0
 
 
 def section_counts(text: str, config: dict) -> dict[str, int]:
@@ -853,7 +1129,7 @@ def command_window(args: argparse.Namespace, home: Path, config: dict) -> int:
     log = read_log(history)
     plain_run = 0
     for past in reversed(log):
-        if past.get("theme"):
+        if past.get("theme") or past.get("occasion"):
             break
         plain_run += 1
     nudge = config["themes"]["offer"] == "ask" and plain_run >= config["themes"]["nudge_after"]
@@ -869,11 +1145,15 @@ def command_headings(args: argparse.Namespace, home: Path, config: dict) -> int:
         seed = secrets.token_hex(4)
     else:
         seed = args.seed or now_utc(args).date().isoformat()
-    if args.theme:
-        theme = find_theme(config, args.theme)
-        print(f"theme={theme['id']}")
+    if args.theme or args.occasion:
+        theme = find_theme(config, args.theme) if args.theme else None
+        occasion = find_occasion(config, args.occasion) if args.occasion else None
+        if theme:
+            print(f"theme={theme['id']}")
+        if occasion:
+            print(f"occasion={occasion['id']}")
         print(f"seed={seed}")
-        for label, line in themed_headings(config, theme, args.surge, seed):
+        for label, line in themed_headings(config, theme, args.surge, seed, occasion):
             print(f"{label}\t{line}")
         return 0
     use, lines = draw_headings(config, seed)
@@ -901,8 +1181,13 @@ def command_hints(args: argparse.Namespace, home: Path, config: dict) -> int:
         banked = read_state(home)["inspiration"]
         if banked:
             lines.append(f'"spend my inspiration" to reroll ({banked} banked from a natural 20)')
+    if config["occasions"]["apply"] == "offer" and not themed:
+        for occasion, state in active_occasions(config, now_utc(args).date()):
+            lines.append(f'"make it festive" for {occasion["name"]} ({state["phrase"]})')
     lines.append('"note for my status: ..." to keep something for Heads Up')
     lines.append('"it is posted" to file this one in your history')
+    if not config["setup_done"]:
+        lines.append('"set me up" to tell me your interests (teams, games, holidays your team shares) so a status can be festive now and then')
     print("Things you can say:")
     for line in lines:
         print(f"- {line}")
@@ -945,11 +1230,13 @@ def command_inbox(args: argparse.Namespace, home: Path, config: dict) -> int:
     return 0
 
 
-def check_draft(text: str, config: dict, theme_id: str | None, surge: str | None, plain: str | None):
-    """Lint a draft; a themed one is held to its theme's headings and, given its plain twin, to the same facts."""
-    if not theme_id:
+def check_draft(text: str, config: dict, theme_id: str | None, surge: str | None, plain: str | None, occasion_id: str | None = None):
+    """Lint a draft; a themed or festive one is held to its headings and, given its plain twin, to the same facts."""
+    if not theme_id and not occasion_id:
         return lint(text, config)
-    errors, warnings = lint(text, themed_config(config, find_theme(config, theme_id), surge))
+    theme = find_theme(config, theme_id) if theme_id else None
+    occasion = find_occasion(config, occasion_id) if occasion_id else None
+    errors, warnings = lint(text, themed_config(config, theme, surge, occasion))
     if plain is not None:
         errors += [(0, problem) for problem in twin_problems(plain, text, config)]
     return errors, warnings
@@ -958,7 +1245,7 @@ def check_draft(text: str, config: dict, theme_id: str | None, surge: str | None
 def command_lint(args: argparse.Namespace, home: Path, config: dict) -> int:
     path = Path(args.file)
     text = read_draft(path)
-    errors, warnings = check_draft(text, config, args.theme, args.surge, read_draft(Path(args.plain)) if args.plain else None)
+    errors, warnings = check_draft(text, config, args.theme, args.surge, read_draft(Path(args.plain)) if args.plain else None, args.occasion)
     report(path, errors, warnings)
     failed = bool(errors) or (args.strict and bool(warnings))
     print(f"{len(errors)} error(s), {len(warnings)} warning(s)")
@@ -971,12 +1258,12 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     errors, warnings = lint(text, config)
     report(path, errors, warnings)
     themed_text = None
-    if args.themed or args.theme:
-        if not (args.themed and args.theme):
-            raise Problem("a themed status needs both --themed FILE and --theme ID; the file given first is its plain twin")
+    if args.themed or args.theme or args.occasion:
+        if not (args.themed and (args.theme or args.occasion)):
+            raise Problem("a themed or festive status needs --themed FILE with --theme ID or --occasion ID; the file given first is its plain twin")
         themed_path = Path(args.themed)
         themed_text = read_draft(themed_path)
-        themed_errors, themed_warnings = check_draft(themed_text, config, args.theme, args.surge, text)
+        themed_errors, themed_warnings = check_draft(themed_text, config, args.theme, args.surge, text, args.occasion)
         report(themed_path, themed_errors, themed_warnings)
         errors = errors + themed_errors
     if errors:
@@ -1003,7 +1290,7 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     elif themed_target.exists():
         themed_target.unlink()
     entry = {"date": day, "saved_at": stamp(now), "sections": section_counts(text, config),
-             "theme": args.theme or None, "roll": args.roll}
+             "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
     log = [past for past in read_log(history) if past["date"] != day] + [entry]
     (history / "log.json").write_text(json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n", encoding="utf-8")
     inbox = home / "inbox.md"
@@ -1075,6 +1362,7 @@ def main() -> int:
     headings.add_argument("--seed", help="draw from this seed instead of today's date")
     headings.add_argument("--reroll", action="store_true", help="draw again with a new random seed")
     headings.add_argument("--theme", help="print the headings of this theme instead")
+    headings.add_argument("--occasion", help="add this occasion's emoji to the headings")
     headings.add_argument("--surge", help=argparse.SUPPRESS)
     headings.add_argument("--now", help=argparse.SUPPRESS)
     roll = add("roll", command_roll, "Roll a twenty-sided die for a theme. Give the plain draft so its contents can modify the roll.")
@@ -1099,11 +1387,20 @@ def main() -> int:
     add("inbox", command_inbox, "Print the notes waiting for the next status.")
     hints = add("hints", command_hints, "Print what the user can say next (themes, notes, filing), from their settings.")
     hints.add_argument("--theme", help="the theme of the draft just shown, if it has one")
+    hints.add_argument("--now", help=argparse.SUPPRESS)
+    occasions = add("occasions", command_occasions, "Print the occasions that are on today: a holiday, a season, a countdown.")
+    occasions.add_argument("--all", action="store_true", help="list every known occasion and whether it is switched on")
+    occasions.add_argument("--now", help=argparse.SUPPRESS)
+    setup = add("setup", command_setup, "Print where the user's setup stands, for the setup interview.")
+    setup.add_argument("--now", help=argparse.SUPPRESS)
+    configure = add("configure", command_configure, "Merge a JSON fragment into config.json after checking the result.")
+    configure.add_argument("--merge", required=True, metavar="FILE", help="a JSON object of settings; null removes a key")
     add("last", command_last, "Print the most recently saved status.")
     check = add("lint", command_lint, "Check a draft: sections, bullets, link form and link text.")
     check.add_argument("file")
     check.add_argument("--strict", action="store_true", help="treat warnings as errors")
     check.add_argument("--theme", help="check against this theme's headings and emoji")
+    check.add_argument("--occasion", help="allow this occasion's emoji on the headings")
     check.add_argument("--surge", help=argparse.SUPPRESS)
     check.add_argument("--plain", help="the plain twin of a themed draft; the themed one must carry the same links, numbers and code")
     clip = add("copy-command", command_copy, "Print the command that copies a draft to the clipboard. It does not run it.")
@@ -1114,6 +1411,7 @@ def main() -> int:
     save.add_argument("--replace", action="store_true", help="overwrite a status already saved for that day")
     save.add_argument("--themed", help="the themed version that was posted; the first file is then its plain twin")
     save.add_argument("--theme", help="the theme of the themed version")
+    save.add_argument("--occasion", help="the occasion of a festive version")
     save.add_argument("--surge", help=argparse.SUPPRESS)
     save.add_argument("--roll", type=int, help="the number rolled, for the record")
     save.add_argument("--now", help=argparse.SUPPRESS)

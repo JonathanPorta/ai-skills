@@ -53,6 +53,14 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `emoji` | off | Emoji on headings: `mode`, `chance`, `position`, `pick`, `sections`, `pool`. See [emoji, themes and dice](themes.md). |
 | `themes` | offered | Themes and the die: `offer`, `nudge_after`, `intensity`, `emoji`, `quiet_words`, `bonus_section`, `advantage_section`, `disabled`, `custom`. See [emoji, themes and dice](themes.md). |
 
+| `occasions` | offered | Holidays, tournaments and countdowns: `apply`, `emoji`, `enabled`, `disabled`, `custom`. See [occasions](occasions.md). |
+| `setup_done` | `false` | Whether the [setup interview](setup-interview.md) has been run. Until it has, the hints offer it. |
+
+`standup.py configure --merge FILE` lays a JSON fragment over `config.json`:
+objects merge key by key, anything else replaces, `null` removes a key. The result
+is checked first, and a fragment that would break the settings changes nothing.
+`standup.py setup` prints a summary of what is set.
+
 Pick `heading_style` and `link_style` by pasting one draft into your chat client
 and looking at the result. Clients differ in which Markdown they convert on paste.
 
