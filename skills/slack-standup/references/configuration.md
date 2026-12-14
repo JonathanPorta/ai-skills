@@ -1,0 +1,79 @@
+# Configuration
+
+Two local files shape a status. Neither belongs in a repository.
+
+| File | Read by | Written as | Says |
+|---|---|---|---|
+| `config.json` | The helper script | JSON, every key optional | Headings, link form, limits, where the profile is |
+| Profile | The agent | Prose, any Markdown | Who you are, where your work shows up, how you want it worded |
+
+## Status home
+
+The home is `--home DIR`, else `$SLACK_STANDUP_HOME`, else `~/.slack-standup`.
+`standup.py init` creates it with mode 700 and copies in the two example files.
+It never overwrites a file that is already there.
+
+```
+~/.slack-standup/
+  config.json            settings (optional)
+  profile.md             the profile, unless config.json points elsewhere
+  inbox.md               notes waiting for the next status
+  history/
+    2026-01-05.md        each status as posted
+    2026-01-05.inbox.md  the notes that status used
+    log.json             when each status was saved; the reporting window starts from the latest
+```
+
+## config.json
+
+A key that is missing keeps its default. An unknown key is an error, so a typo
+does not pass silently. A key that starts with `_` is ignored; use one for a comment.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sections` | `["Shipped", "WIP'd", "Blocked", "Heads Up"]` | The headings, in the order they must appear. Rename them here. |
+| `extra_sections` | `[]` | Headings allowed after the main ones, for example a recurring metric. An extra heading may carry text after a colon. |
+| `profile` | `""` | Path to the profile. `~` expands. Empty means `profile.md` in the home. Point it into a notes folder to keep the profile with your notes. |
+| `heading_style` | `"bold-mrkdwn"` | `bold-mrkdwn` writes `*Shipped*`, which Slack shows as bold. `bold-markdown` writes `**Shipped**`. `plain` writes `Shipped`. |
+| `link_style` | `"markdown"` | `markdown` writes `[text](url)`. `mrkdwn` writes `<url|text>`, for text sent through an API instead of pasted. |
+| `max_bullets` | `12` | More top-level items than this is a warning. |
+| `max_line_length` | `300` | A line that reads longer than this (links counted by their text) is a warning. |
+| `stale_after_workdays` | `2` | A review request older than this many working days is Blocked, not WIP'd. |
+| `workdays` | `[1, 2, 3, 4, 5]` | ISO weekday numbers, Monday is 1. Used when there is no saved status yet and to count working days. |
+| `banned_phrases` | `[]` | Phrases that fail the check, matched without regard to case. |
+| `ticket_pattern` | `"[A-Z][A-Z0-9]+-[0-9]+"` | What a ticket key looks like. Link text of this shape must open that ticket. |
+
+Pick `heading_style` and `link_style` by pasting one draft into your chat client
+and looking at the result. Clients differ in which Markdown they convert on paste.
+
+## Profile
+
+Write it the way you would brief a new teammate who is going to write your status
+for you. [assets/profile.example.md](../assets/profile.example.md) is a starting
+point. Useful things to say:
+
+- **Who you are:** your name and your login on each system.
+- **Where your work shows up:** the Git host and organizations, the ticket system
+  and project, the wiki and space, a notes folder or work log.
+- **People:** how to write each teammate's name, and when a mention is welcome.
+- **Wording:** phrases you want, phrases you never want, time zone, how terse.
+- **Extra sections:** what goes in each one listed under `extra_sections`, and
+  where its numbers come from.
+- **Other agents:** where the other coding agents you run keep their session logs,
+  so the status can pick up work done in sessions this one never saw.
+- **Where the draft goes**, if not the ai-scratch directory, and whether you want
+  the draft printed in the conversation or only the copy command.
+
+The profile wins over the skill's defaults, except that a status is always built
+from evidence, is never posted without your word, and the profile itself stays private.
+
+## Reporting window
+
+`standup.py window` prints UTC times:
+
+- `basis=last-status`: `since` is when the latest status was saved.
+- `basis=previous-workday`: nothing is saved yet, so `since` is the start of the
+  previous working day.
+
+A status covers what changed between `since` and `until`. After a weekend or time
+off the window is simply longer; `workdays_covered` says by how many working days.

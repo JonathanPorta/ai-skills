@@ -1,0 +1,47 @@
+{
+  "$schema": "https://open-design.ai/schemas/plugin.v1.json",
+  "specVersion": "1.0.0",
+  "name": "slack-standup",
+  "title": "Slack Standup",
+  "version": "0.1.0",
+  "description": "Draft a daily standup status for Slack from evidence: Shipped, WIP'd, Blocked and Heads Up, with every pull request, ticket and page as a named link.",
+  "author": {
+    "name": "Jonathan Porta",
+    "url": "https://github.com/JonathanPorta"
+  },
+  "homepage": "https://github.com/JonathanPorta/ai-skills/tree/main/skills/slack-standup",
+  "icon": "./assets/icon.svg",
+  "tags": [
+    "standup",
+    "status",
+    "slack",
+    "writing"
+  ],
+  "compat": {
+    "agentSkills": [
+      {
+        "path": "./SKILL.md"
+      }
+    ]
+  },
+  "od": {
+    "kind": "skill",
+    "taskKind": "tune-collab",
+    "mode": "export",
+    "platform": "desktop",
+    "scenario": "standup-status",
+    "useCase": {
+      "query": "Draft my standup status since the last one from pull requests, tickets, pages and notes, check its format, and show it to me to post."
+    },
+    "context": {
+      "skills": [
+        {
+          "path": "./SKILL.md"
+        }
+      ]
+    },
+    "capabilities": [
+      "prompt:inject"
+    ]
+  }
+}

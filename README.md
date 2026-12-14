@@ -16,6 +16,7 @@ additive plugin sidecar stay beside the portable `SKILL.md` they describe.
 | [`recon`](skills/recon/) | Capture a public website as a research pack, from a one-page gist to a Docker-replayable forensic snapshot. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
 | [`tracker`](skills/tracker/) | Add or refresh a project status tracker in the notes repository — JSON state rendered into one offline HTML mind map — and deliver it as a PR. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | [`project-workflow`](skills/project-workflow/) | Manage numbered assignments, execution evidence, independent review, supersession, and workflow health in a project notes folder. | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
+| [`slack-standup`](skills/slack-standup/) | Draft a daily standup status for Slack from evidence: Shipped, WIP'd, Blocked and Heads Up, with every pull request, ticket and page as a named link. | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 
 Compatibility labels are conservative:
 
@@ -51,6 +52,20 @@ Start with [the workflow guide](skills/project-workflow/SKILL.md) and
 [tracker configuration](skills/tracker/SKILL.md). Run local health checks at each
 handoff and compare five actual runs before claiming the workflow improved
 handoff time or reduced corrections. Structural validity is only one measure.
+
+## Daily standup status
+
+Use `slack-standup` to draft the status you post in your team's thread. It reads
+pull requests, tickets, pages, notes and other agent sessions for the time since
+your last status, sorts what it finds into Shipped, WIP'd, Blocked and Heads Up,
+and writes every reference as a named link such as `[billing-api#412](...)`. A
+bundled helper checks the draft's form and keeps the history. The draft is handed
+over the `oneoff` way: a file in the AI scratch directory and one command to copy
+it. The agent never posts it and never touches the clipboard.
+
+The skill is generic. Your logins, hosts, teammates and wording live in a private
+profile on your machine. Start with [the skill guide](skills/slack-standup/SKILL.md)
+and [its configuration](skills/slack-standup/references/configuration.md).
 
 ## Checkpoint or handoff?
 
@@ -180,6 +195,7 @@ ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.agents/skills/recon"
 ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.agents/skills/inspect-opendesign"
 ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.agents/skills/tracker"
 ln -s "$AI_SKILLS_REPO/skills/project-workflow" "$HOME/.agents/skills/project-workflow"
+ln -s "$AI_SKILLS_REPO/skills/slack-standup" "$HOME/.agents/skills/slack-standup"
 ```
 
 For Claude Code, link the same directories into `~/.claude/skills/`:
@@ -192,6 +208,7 @@ ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.claude/skills/recon"
 ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.claude/skills/inspect-opendesign"
 ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.claude/skills/tracker"
 ln -s "$AI_SKILLS_REPO/skills/project-workflow" "$HOME/.claude/skills/project-workflow"
+ln -s "$AI_SKILLS_REPO/skills/slack-standup" "$HOME/.claude/skills/slack-standup"
 ```
 
 Symlinking keeps the installed agent on the reviewed checkout. Review and run

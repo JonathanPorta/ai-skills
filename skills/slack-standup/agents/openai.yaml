@@ -1,0 +1,8 @@
+interface:
+  display_name: Slack Standup
+  short_description: Draft the daily standup status from evidence
+  default_prompt: Use $slack-standup to draft my standup status since the last one, with every pull request, ticket and page as a named link, and show it to me before anything is posted.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  allow_implicit_invocation: true

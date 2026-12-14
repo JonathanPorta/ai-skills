@@ -1,0 +1,69 @@
+# Slack standup
+
+Draft the daily standup status a person posts in their team's chat thread, from
+evidence: what shipped, what is in progress, what is blocked, and what the team
+should know. Every pull request, ticket and wiki page is a named Markdown link.
+
+```
+*Shipped*
+- [PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Merged 14:20 UTC, live in staging.
+*WIP'd*
+- [PAY-1210](https://jira.example.com/browse/PAY-1210) (In Review): nightly reconciliation report ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Checks pass, no review yet.
+*Blocked*
+- [PAY-1188](https://jira.example.com/browse/PAY-1188) (In Progress): sandbox credentials for the new gateway. Waiting on the vendor since Tue 01-06, 3 working days.
+*Heads Up*
+- Out Friday 01-09.
+- Lasagna count this week: 2.
+```
+
+No command is needed: ask in plain words ("need my Slack status") as often as you
+like. Each run is a preview from fresh evidence, and nothing is filed until you
+say it is posted.
+
+Read [SKILL.md](SKILL.md) for the agent procedure, [configuration](references/configuration.md)
+for the local files, [writing lines](references/writing-lines.md) for examples, and
+[evaluation](references/evaluation.md) for judging real statuses.
+
+## What is yours and what is shared
+
+The skill is generic. Everything about you stays on your machine:
+
+- **Profile:** a prose file of your own instructions: your logins, the hosts and
+  projects to read, how to write teammates' names, wording you want or ban, any
+  extra section. It lives in `~/.slack-standup/profile.md`, or anywhere
+  `config.json` points, such as your notes folder.
+- **Settings:** `~/.slack-standup/config.json` renames the headings, picks the
+  heading and link form, and sets limits.
+- **History and notes:** each posted status and the notes waiting for the next one.
+
+The profile can also list where your other coding agents keep their session logs,
+so a status picks up work done in sessions the current one never saw.
+
+## Components
+
+- `scripts/standup.py`: local helper, Python 3.10 or newer, standard library only.
+  It never contacts a remote system and never posts.
+  - `init` creates the status home from the examples, keeping existing files.
+  - `profile` prints where the profile is.
+  - `window` prints the reporting window since the last saved status.
+  - `note` and `inbox` keep and list notes for the next status.
+  - `lint` checks a draft: section order, bullets, link form and link text.
+  - `copy-command` prints the one command that copies a draft to the clipboard. It never runs it.
+  - `save` files a posted status and clears the notes it used. `last` prints the latest.
+- `assets/`: icon, example settings, example profile, and a complete example status.
+- `references/`: configuration, line-writing examples, and the evaluation checklist.
+
+A draft always goes to a file. With the sibling [oneoff](../oneoff/) skill
+installed it is written and handed over that skill's way, in the AI scratch
+directory that [ai-scratch](../ai-scratch/) records; without it, in that directory
+or a new temporary folder. The agent hands back the copy command and never touches
+the clipboard or posts.
+
+## Validation
+
+Run `make check` from the repository root. The tests cover the reporting window
+across weekends and time off, notes, history, refusal to overwrite, every lint
+rule (headings, order, empty sections, bullets, bare URLs, link text for pull
+requests, merge requests, issues and tickets, banned phrases, limits), renamed and
+extra sections, both link forms, and that the shipped example passes its own check.
+They verify form. Whether a status is true is judged against its sources.
