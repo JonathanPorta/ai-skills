@@ -1,5 +1,7 @@
 # AI Scratch
 
+<img src="assets/icon.svg" width="72" height="72" alt="AI Scratch icon">
+
 Gives agents one designated directory for work that does not belong to a project
 checkout — PR-review clones, generated artifacts, experiments — and a guarded way
 to reclaim the disk it accumulates.

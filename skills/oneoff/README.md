@@ -1,5 +1,7 @@
 # Oneoff
 
+<img src="assets/icon.svg" width="72" height="72" alt="Oneoff icon">
+
 Draft something you will paste yourself (a Slack message, an email, a pull request
 description, a ticket body), have it written to a file in one known place, and get
 back a single command that copies it:

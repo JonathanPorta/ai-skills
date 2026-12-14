@@ -5,6 +5,7 @@
   "title": "Project Workflow",
   "version": "0.1.0",
   "description": "Maintain numbered project assignments, execution evidence, independent review and measurable handoff quality.",
+  "icon": "./assets/icon.svg",
   "tags": ["project", "workflow", "notes", "review"],
   "compat": {"agentSkills": [{"path": "./SKILL.md"}]},
   "od": {
