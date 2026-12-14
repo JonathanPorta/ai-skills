@@ -1,6 +1,4 @@
-# Slack standup
-
-<img src="assets/icon.svg" width="72" height="72" alt="Slack standup icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Slack standup
 
 Draft the daily standup status a person posts in their team's chat thread, from
 evidence: what shipped, what is in progress, what is blocked, and what the team

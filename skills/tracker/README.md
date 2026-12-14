@@ -1,6 +1,4 @@
-# Tracker
-
-<img src="assets/icon.svg" width="72" height="72" alt="Tracker icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Tracker
 
 Create or refresh a project's evidence-backed tracker in a notes repository.
 The shared renderer keeps six independent stage indicators, acceptance gates and
