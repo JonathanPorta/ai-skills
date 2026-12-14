@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,24 @@ def validate_config(config: dict, path: Path) -> dict:
     except (re.error, TypeError) as error:
         raise Problem(f"{path}: 'ticket_pattern' is not a valid pattern: {error}") from error
     return config
+
+
+def private_dir(path: Path) -> None:
+    """Create a folder only its owner can open. A folder that is already there is left as its owner set it."""
+    if path.is_dir():
+        return
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)
+    except OSError as error:
+        raise Problem(f"cannot create {path}: {error.strerror}") from error
+
+
+def private_write(path: Path, text: str, append: bool = False) -> None:
+    """Write a file only its owner can read. Notes and statuses are the user's own business."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    with os.fdopen(os.open(path, flags, 0o600), "a" if append else "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def profile_path(home: Path, config: dict) -> Path:
@@ -375,24 +394,43 @@ def command_note(args: argparse.Namespace, home: Path, config: dict) -> int:
     text = " ".join(" ".join(args.text).split())
     if not text:
         raise Problem("a note needs some text")
-    home.mkdir(parents=True, exist_ok=True)
-    with (home / "inbox.md").open("a", encoding="utf-8") as inbox:
-        inbox.write(f"- {now_utc(args).date().isoformat()} {text}\n")
-    print(f"noted for the next status ({count_notes(home)} waiting)")
+    private_dir(home)
+    private_write(home / "inbox.md", f"- {now_utc(args).date().isoformat()} {text}\n", append=True)
+    print(f"noted for the next status ({len(waiting_notes(home))} waiting)")
     return 0
 
 
-def count_notes(home: Path) -> int:
+def waiting_notes(home: Path) -> list[tuple[str, str]]:
+    """(id, line) for each note in the inbox. The id comes from the note's own text, so it holds as other notes come and go."""
     path = home / "inbox.md"
     if not path.exists():
-        return 0
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [(hashlib.sha256(line.encode("utf-8")).hexdigest()[:6], line) for line in lines]
+
+
+def notes_used(notes: list[tuple[str, str]], choice: str | None) -> set[str]:
+    """The ids of the notes a status used. Nothing is guessed: with notes waiting, the caller has to say."""
+    known = [note_id for note_id, _ in notes]
+    if choice is None:
+        if not notes:
+            return set()
+        raise Problem(f"{len(notes)} note(s) are waiting. Say which ones this status used: --notes all, --notes none, "
+                      f"or the ids the inbox command prints, for example --notes {known[0]}")
+    if choice == "all":
+        return set(known)
+    if choice == "none":
+        return set()
+    asked = [item.strip() for item in choice.split(",") if item.strip()]
+    unknown = [item for item in asked if item not in known]
+    if unknown or not asked:
+        raise Problem(f"no waiting note with id {', '.join(unknown) or '(none given)'}; waiting: {', '.join(known) or 'none'}")
+    return set(asked)
 
 
 def command_inbox(args: argparse.Namespace, home: Path, config: dict) -> int:
-    path = home / "inbox.md"
-    if path.exists():
-        sys.stdout.write(path.read_text(encoding="utf-8"))
+    for note_id, line in waiting_notes(home):
+        print(f"{note_id}\t{line}")
     return 0
 
 
@@ -420,30 +458,33 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     except ValueError as error:
         raise Problem("--date must look like 2026-01-05") from error
     history = home / "history"
-    history.mkdir(parents=True, exist_ok=True)
     target = history / f"{day}.md"
     if target.exists() and not args.replace:
         raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
-    target.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    notes = waiting_notes(home)
+    used = notes_used(notes, args.notes)
+    private_dir(home)
+    private_dir(history)
+    private_write(target, text if text.endswith("\n") else text + "\n")
     log = [entry for entry in read_log(home) if entry["date"] != day]
     log.append({"date": day, "saved_at": stamp(now)})
-    (history / "log.json").write_text(json.dumps(sorted(log, key=lambda entry: entry["saved_at"]), indent=2) + "\n", encoding="utf-8")
-    inbox = home / "inbox.md"
-    if inbox.exists() and inbox.read_text(encoding="utf-8").strip():
-        with (history / f"{day}.inbox.md").open("a", encoding="utf-8") as used:
-            used.write(inbox.read_text(encoding="utf-8"))
-        inbox.write_text("", encoding="utf-8")
+    private_write(history / "log.json", json.dumps(sorted(log, key=lambda entry: entry["saved_at"]), indent=2) + "\n")
+    if used:
+        private_write(history / f"{day}.inbox.md", "".join(f"{line}\n" for note_id, line in notes if note_id in used), append=True)
+        private_write(home / "inbox.md", "".join(f"{line}\n" for note_id, line in notes if note_id not in used))
     print(f"saved {target}")
+    if notes:
+        print(f"notes={len([1 for note_id, _ in notes if note_id in used])} used, {len([1 for note_id, _ in notes if note_id not in used])} still waiting")
     return 0
 
 
 def command_init(args: argparse.Namespace, home: Path, config: dict) -> int:
-    home.mkdir(parents=True, exist_ok=True)
+    private_dir(home)
     try:
-        home.chmod(0o700)
+        home.chmod(0o700)             # init is the one command that tightens a home that already exists
     except OSError:
         pass
-    (home / "history").mkdir(exist_ok=True)
+    private_dir(home / "history")
     for source, target in (("config.example.json", home / "config.json"),
                            ("profile.example.md", profile_path(home, config))):
         if target.exists():
@@ -493,7 +534,7 @@ def main() -> int:
     note = add("note", command_note, "Keep one note for the Heads Up section of the next status.")
     note.add_argument("text", nargs="+")
     note.add_argument("--now", help=argparse.SUPPRESS)
-    add("inbox", command_inbox, "Print the notes waiting for the next status.")
+    add("inbox", command_inbox, "Print the notes waiting for the next status, each with its id.")
     add("last", command_last, "Print the most recently saved status.")
     check = add("lint", command_lint, "Check a draft: sections, bullets, link form and link text.")
     check.add_argument("file")
@@ -504,6 +545,7 @@ def main() -> int:
     save.add_argument("file")
     save.add_argument("--date", help="the day this status belongs to (default: today, UTC)")
     save.add_argument("--replace", action="store_true", help="overwrite a status already saved for that day")
+    save.add_argument("--notes", metavar="IDS", help="the waiting notes this status used: all, none, or ids from the inbox command, comma-separated")
     save.add_argument("--now", help=argparse.SUPPRESS)
 
     args = parser.parse_args()

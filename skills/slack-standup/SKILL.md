@@ -75,7 +75,8 @@ Leave out a section that has nothing in it.
    - tickets (Jira or similar) assigned to the user that changed, and tickets the user created;
    - pages (Confluence or similar) the user created or edited;
    - the user's notes or work log, when the profile points at one;
-   - `python3 "$STANDUP" inbox`, the notes kept for this status;
+   - `python3 "$STANDUP" inbox`, the notes kept for this status, each with a
+     short id. Remember which ones the draft uses;
    - what happened in this conversation;
    - **what other agent sessions did.** The user may run several agents and
      sessions, and this one has not seen their work. Where the profile lists
@@ -103,8 +104,12 @@ Leave out a section that has nothing in it.
      you could not read, and what is one step from Shipped (reviewed and clean,
      waiting only on the user), so they can act before posting.
 8. **File it** only after the user says they posted it (or asks you to save):
-   `python3 "$STANDUP" save FILE`. That stores it in `history/` and clears the
-   notes it used. Use `--replace` to correct a status already saved that day.
+   `python3 "$STANDUP" save FILE --notes IDS`, where `IDS` are the ids of the
+   notes that status used (`all` and `none` also work). That stores it in
+   `history/` and files those notes with it. A note the status did not use, or
+   one added after the draft was written, stays waiting for the next status.
+   With notes waiting and no `--notes`, nothing is saved. Use `--replace` to
+   correct a status already saved that day.
 
 **Asking again the same day is normal.** People check how their status is shaping
 up before they post it. Every run is a fresh preview: gather the evidence again,

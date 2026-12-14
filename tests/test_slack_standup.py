@@ -300,14 +300,65 @@ class StandupTests(unittest.TestCase):
         self.success("note", "baked", "cookies", "--now", "2026-01-05T10:00:00Z")
         result = self.success("note", "found a bug in  retries", "--now", "2026-01-05T11:00:00Z")
         self.assertIn("2 waiting", result.stdout)
-        self.assertEqual(self.success("inbox").stdout, "- 2026-01-05 baked cookies\n- 2026-01-05 found a bug in retries\n")
-        self.rejected("save", self.draft("*Done*\n- A.\n"), status=1)
-        self.assertIn("baked cookies", self.success("inbox").stdout)       # a failed save keeps the notes
-        self.success("save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z")
+        self.assertEqual([line for _, line in self.notes()], ["- 2026-01-05 baked cookies", "- 2026-01-05 found a bug in retries"])
+        self.rejected("save", self.draft("*Done*\n- A.\n"), "--notes", "all", status=1)
+        self.assertEqual(len(self.notes()), 2)                              # a failed save keeps the notes
+        self.success("save", self.draft(GOOD), "--notes", "all", "--now", "2026-01-05T22:00:00Z")
         self.assertEqual(self.success("inbox").stdout, "")
         used = (self.home / "history" / "2026-01-05.inbox.md").read_text(encoding="utf-8")
         self.assertIn("baked cookies", used)
         self.rejected("note", "  ", pattern=r"needs some text", status=2)
+
+    def notes(self):
+        return [tuple(line.split("\t", 1)) for line in self.success("inbox").stdout.splitlines()]
+
+    def test_save_files_only_the_notes_the_status_used(self):
+        self.success("note", "baked cookies", "--now", "2026-01-05T10:00:00Z")
+        self.success("note", "found a bug in retries", "--now", "2026-01-05T11:00:00Z")
+        (cookies, _), (bug, _) = self.notes()
+        self.assertRegex(cookies, r"^[0-9a-f]{6}$")
+        self.assertNotEqual(cookies, bug)
+        good = self.draft(GOOD)
+        self.rejected("save", good, "--now", "2026-01-05T22:00:00Z", pattern=r"2 note\(s\) are waiting", status=2)
+        self.rejected("save", good, "--notes", "nope00", pattern=r"no waiting note with id nope00", status=2)
+        self.assertFalse((self.home / "history").exists())                   # nothing is written until the notes are settled
+        self.success("note", "added after the draft was written", "--now", "2026-01-05T12:00:00Z")
+        result = self.success("save", good, "--notes", cookies, "--now", "2026-01-05T22:00:00Z")
+        self.assertIn("notes=1 used, 2 still waiting", result.stdout)
+        self.assertEqual([line for _, line in self.notes()],
+                         ["- 2026-01-05 found a bug in retries", "- 2026-01-05 added after the draft was written"])
+        self.assertEqual(self.notes()[0][0], bug)                            # an id holds as other notes go
+        archive = self.home / "history" / "2026-01-05.inbox.md"
+        self.assertEqual(archive.read_text(encoding="utf-8"), "- 2026-01-05 baked cookies\n")
+        self.success("save", good, "--replace", "--notes", "none", "--now", "2026-01-05T23:00:00Z")
+        self.assertEqual(len(self.notes()), 2)
+        self.success("save", good, "--replace", "--notes", "all", "--now", "2026-01-05T23:30:00Z")
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(len(archive.read_text(encoding="utf-8").splitlines()), 3)
+        self.success("save", good, "--replace", "--now", "2026-01-05T23:45:00Z")   # nothing waiting, nothing to say
+
+    def test_the_status_home_is_private_whichever_command_creates_it(self):
+        def run_with_open_umask(home, *args):
+            environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+            result = subprocess.run([sys.executable, str(SCRIPT), "--home", str(home), *args],
+                                    capture_output=True, text=True, timeout=30, env=environment, umask=0o022)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        mode = lambda path: path.stat().st_mode & 0o777
+        noted = self.tmp / "noted"
+        run_with_open_umask(noted, "note", "baked cookies")
+        self.assertEqual((mode(noted), mode(noted / "inbox.md")), (0o700, 0o600))
+        saved = self.tmp / "saved"
+        run_with_open_umask(saved, "save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z")
+        self.assertEqual((mode(saved), mode(saved / "history"), mode(saved / "history" / "2026-01-05.md"), mode(saved / "history" / "log.json")),
+                         (0o700, 0o700, 0o600, 0o600))
+        started = self.tmp / "started"
+        run_with_open_umask(started, "init")
+        self.assertEqual((mode(started), mode(started / "history")), (0o700, 0o700))
+        theirs = self.tmp / "theirs"
+        theirs.mkdir(mode=0o755)
+        theirs.chmod(0o755)
+        run_with_open_umask(theirs, "note", "baked cookies")
+        self.assertEqual(mode(theirs), 0o755)                                # an existing folder is left as its owner set it
 
     def test_last_without_history_fails_plainly(self):
         self.rejected("last", pattern=r"no saved status yet", status=1)

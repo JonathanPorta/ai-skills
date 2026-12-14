@@ -50,7 +50,8 @@ so a status picks up work done in sessions the current one never saw.
   - `note` and `inbox` keep and list notes for the next status.
   - `lint` checks a draft: section order, bullets, link form and link text.
   - `copy-command` prints the one command that copies a draft to the clipboard. It never runs it.
-  - `save` files a posted status and clears the notes it used. `last` prints the latest.
+  - `save` files a posted status together with the notes it used (`--notes`), and leaves the other notes
+    waiting. `last` prints the latest.
 - `assets/`: icon, example settings, example profile, and a complete example status.
 - `references/`: configuration, line-writing examples, and the evaluation checklist.
 
