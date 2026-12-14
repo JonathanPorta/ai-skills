@@ -12,6 +12,7 @@ additive plugin sidecar stay beside the portable `SKILL.md` they describe.
 | [`package-design-checkpoint`](skills/package-design-checkpoint/) | Freeze interim work with an offline root guide, review context, and concise changelog. | First-class GitHub plugin; 0.2.0 desktop update check pending | Format-compatible; helper tested, direct harness not yet verified | Format-compatible; not yet verified |
 | [`package-design-handoff`](skills/package-design-handoff/) | Deliver accepted work with an offline root guide, source tree, manifest, checksums, and provenance. | First-class GitHub plugin; 0.2.0 desktop update check pending | Helper tested; 0.2.0 direct harness check pending | Format-compatible; not yet verified |
 | [`ai-scratch`](skills/ai-scratch/) | Keep review clones and generated files in one designated scratch directory, and reclaim its disk through a confirm-first cleanup. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
+| [`oneoff`](skills/oneoff/) | Draft something you will paste yourself into a file in the AI scratch directory, and get back one clipboard-copy command. Never sends it, never touches the clipboard. | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | [`recon`](skills/recon/) | Capture a public website as a research pack, from a one-page gist to a Docker-replayable forensic snapshot. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
 | [`tracker`](skills/tracker/) | Add or refresh a project status tracker in the notes repository — JSON state rendered into one offline HTML mind map — and deliver it as a PR. | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | [`project-workflow`](skills/project-workflow/) | Manage numbered assignments, execution evidence, independent review, supersession, and workflow health in a project notes folder. | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
@@ -24,6 +25,14 @@ Compatibility labels are conservative:
   with the named harness family.
 - **Format-compatible** means the directory follows the Agent Skills layout but
   has not completed an end-to-end harness test here.
+
+## Scratch space and one-off drafts
+
+`ai-scratch` gives agents one designated place for work that belongs to no
+project, and records where that place is. `oneoff` builds on it: anything you ask
+an agent to draft for you to paste (a chat message, an email, a pull request
+description) is written to a file there, and you get one command that copies it.
+The agent never sends it and never touches your clipboard.
 
 ## Project tracking and assignments
 
@@ -166,6 +175,7 @@ ln -s "$AI_SKILLS_REPO/skills/package-design-checkpoint" \
 ln -s "$AI_SKILLS_REPO/skills/package-design-handoff" \
   "$HOME/.agents/skills/package-design-handoff"
 ln -s "$AI_SKILLS_REPO/skills/ai-scratch" "$HOME/.agents/skills/ai-scratch"
+ln -s "$AI_SKILLS_REPO/skills/oneoff" "$HOME/.agents/skills/oneoff"
 ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.agents/skills/recon"
 ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.agents/skills/inspect-opendesign"
 ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.agents/skills/tracker"
@@ -177,6 +187,7 @@ For Claude Code, link the same directories into `~/.claude/skills/`:
 ```bash
 mkdir -p "$HOME/.claude/skills"
 ln -s "$AI_SKILLS_REPO/skills/ai-scratch" "$HOME/.claude/skills/ai-scratch"
+ln -s "$AI_SKILLS_REPO/skills/oneoff" "$HOME/.claude/skills/oneoff"
 ln -s "$AI_SKILLS_REPO/skills/recon" "$HOME/.claude/skills/recon"
 ln -s "$AI_SKILLS_REPO/skills/inspect-opendesign" "$HOME/.claude/skills/inspect-opendesign"
 ln -s "$AI_SKILLS_REPO/skills/tracker" "$HOME/.claude/skills/tracker"
