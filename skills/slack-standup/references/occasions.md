@@ -102,7 +102,7 @@ festival on a lunar calendar, your team's own traditions. Add it under
 | One date | `{"date": "2027-03-02"}` | A release, a launch |
 | A span | `{"from": "2027-06-24", "to": "2027-07-25"}` | A tournament, a season |
 
-`lead_days` and `after_days` widen the window before and after. `countdown`
+`lead_days` and `after_days` widen the window before and after. When two occurrences are both near (one just past, the next coming up), the one coming up is reported. `countdown`
 prints "12 days to go" before the day, and "day 2 of 32" during a span.
 
 Never guess a date. Look it up, show it to the user, and write it only when they

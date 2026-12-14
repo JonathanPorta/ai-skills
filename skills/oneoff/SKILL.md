@@ -46,7 +46,9 @@ Find this skill's installed path and call its helper `ONEOFF`
    kebab-case name for the topic (`slack-deploy-window`, `email-ops-handover`,
    `pr-desc-retry`). The extension is `txt` for chat, email and plain text, `md`
    for Markdown, `html` for markup. The file is named
-   `oneoff-<slug>-<epoch>.<ext>`.
+   `oneoff-<slug>-<epoch>.<ext>`. The name is reserved for you the moment it is
+   printed, so another session asking in the same second gets a different one.
+   Write to exactly the path you were given.
 3. **Write the file** at that path, with your file-writing tool.
 4. **Print the copy command.** Run `python3 "$ONEOFF" copy-command FILE` and show
    its output in one fenced block, for example `cat /path/to/file | pbcopy`. It

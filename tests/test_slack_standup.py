@@ -301,14 +301,65 @@ class StandupTests(unittest.TestCase):
         self.success("note", "baked", "cookies", "--now", "2026-01-05T10:00:00Z")
         result = self.success("note", "found a bug in  retries", "--now", "2026-01-05T11:00:00Z")
         self.assertIn("2 waiting", result.stdout)
-        self.assertEqual(self.success("inbox").stdout, "- 2026-01-05 baked cookies\n- 2026-01-05 found a bug in retries\n")
-        self.rejected("save", self.draft("*Done*\n- A.\n"), status=1)
-        self.assertIn("baked cookies", self.success("inbox").stdout)       # a failed save keeps the notes
-        self.success("save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z")
+        self.assertEqual([line for _, line in self.notes()], ["- 2026-01-05 baked cookies", "- 2026-01-05 found a bug in retries"])
+        self.rejected("save", self.draft("*Done*\n- A.\n"), "--notes", "all", status=1)
+        self.assertEqual(len(self.notes()), 2)                              # a failed save keeps the notes
+        self.success("save", self.draft(GOOD), "--notes", "all", "--now", "2026-01-05T22:00:00Z")
         self.assertEqual(self.success("inbox").stdout, "")
         used = (self.home / "history" / "2026-01-05.inbox.md").read_text(encoding="utf-8")
         self.assertIn("baked cookies", used)
         self.rejected("note", "  ", pattern=r"needs some text", status=2)
+
+    def notes(self):
+        return [tuple(line.split("\t", 1)) for line in self.success("inbox").stdout.splitlines()]
+
+    def test_save_files_only_the_notes_the_status_used(self):
+        self.success("note", "baked cookies", "--now", "2026-01-05T10:00:00Z")
+        self.success("note", "found a bug in retries", "--now", "2026-01-05T11:00:00Z")
+        (cookies, _), (bug, _) = self.notes()
+        self.assertRegex(cookies, r"^[0-9a-f]{6}$")
+        self.assertNotEqual(cookies, bug)
+        good = self.draft(GOOD)
+        self.rejected("save", good, "--now", "2026-01-05T22:00:00Z", pattern=r"2 note\(s\) are waiting", status=2)
+        self.rejected("save", good, "--notes", "nope00", pattern=r"no waiting note with id nope00", status=2)
+        self.assertFalse((self.home / "history").exists())                   # nothing is written until the notes are settled
+        self.success("note", "added after the draft was written", "--now", "2026-01-05T12:00:00Z")
+        result = self.success("save", good, "--notes", cookies, "--now", "2026-01-05T22:00:00Z")
+        self.assertIn("notes=1 used, 2 still waiting", result.stdout)
+        self.assertEqual([line for _, line in self.notes()],
+                         ["- 2026-01-05 found a bug in retries", "- 2026-01-05 added after the draft was written"])
+        self.assertEqual(self.notes()[0][0], bug)                            # an id holds as other notes go
+        archive = self.home / "history" / "2026-01-05.inbox.md"
+        self.assertEqual(archive.read_text(encoding="utf-8"), "- 2026-01-05 baked cookies\n")
+        self.success("save", good, "--replace", "--notes", "none", "--now", "2026-01-05T23:00:00Z")
+        self.assertEqual(len(self.notes()), 2)
+        self.success("save", good, "--replace", "--notes", "all", "--now", "2026-01-05T23:30:00Z")
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(len(archive.read_text(encoding="utf-8").splitlines()), 3)
+        self.success("save", good, "--replace", "--now", "2026-01-05T23:45:00Z")   # nothing waiting, nothing to say
+
+    def test_the_status_home_is_private_whichever_command_creates_it(self):
+        def run_with_open_umask(home, *args):
+            environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+            result = subprocess.run([sys.executable, str(SCRIPT), "--home", str(home), *args],
+                                    capture_output=True, text=True, timeout=30, env=environment, umask=0o022)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        mode = lambda path: path.stat().st_mode & 0o777
+        noted = self.tmp / "noted"
+        run_with_open_umask(noted, "note", "baked cookies")
+        self.assertEqual((mode(noted), mode(noted / "inbox.md")), (0o700, 0o600))
+        saved = self.tmp / "saved"
+        run_with_open_umask(saved, "save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z")
+        self.assertEqual((mode(saved), mode(saved / "history"), mode(saved / "history" / "2026-01-05.md"), mode(saved / "history" / "log.json")),
+                         (0o700, 0o700, 0o600, 0o600))
+        started = self.tmp / "started"
+        run_with_open_umask(started, "init")
+        self.assertEqual((mode(started), mode(started / "history")), (0o700, 0o700))
+        theirs = self.tmp / "theirs"
+        theirs.mkdir(mode=0o755)
+        theirs.chmod(0o755)
+        run_with_open_umask(theirs, "note", "baked cookies")
+        self.assertEqual(mode(theirs), 0o755)                                # an existing folder is left as its owner set it
 
     def test_last_without_history_fails_plainly(self):
         self.rejected("last", pattern=r"no saved status yet", status=1)
@@ -558,6 +609,9 @@ class StandupTests(unittest.TestCase):
             ("14:20 UTC", "this afternoon", r"lost the number 14"),
             ("Tue 01-06", "Tuesday", r"lost the number 01"),
             ("- Out Friday 01-09.", f"- Out Friday 01-09. See [ledger#77](https://git.example.com/platform/ledger/issues/77).", r"has a link the plain one does not"),
+            ("Merged 14:20 UTC.", "Merged 14:20 UTC after 999 tries.", r"has a number the plain one does not: 999"),
+            ("- Out Friday 01-09.", "- Out Friday 01-09, by way of `imaginary_api`.", r"has code the plain one does not: `imaginary_api`"),
+            ("- Case notes end here.", "- Case notes end here.\n- And another thing.", r"has 2 more lines than the plain one"),
         )
         for old, new, pattern in cases:
             with self.subTest(old=old):
@@ -565,16 +619,90 @@ class StandupTests(unittest.TestCase):
                 broken = self.draft(themed.replace(old, new), "broken.md")
                 self.rejected("lint", broken, "--theme", "noir", "--plain", plain, pattern=pattern, status=1)
 
+    def test_a_theme_may_dress_a_status_but_not_add_facts(self):
+        plain_text = "*Shipped*\n- Fixed it.\n*Heads Up*\n- Out Friday 01-09.\n"
+        plain = self.draft(plain_text, "plain.md")
+        lines = self.themed("trailer")                                       # its emoji include :star2:, a digit that is not a fact
+        dressed = "".join(f"{lines[label]}\n{body}" for label, body in
+                          (("Shipped", "- Fixed it.\n"), ("Heads Up", "- Out Friday 01-09.\n- Rolled a 14. Rated M for Merged.\n")))
+        self.success("lint", self.draft(dressed, "dressed.md"), "--theme", "trailer", "--plain", plain)
+        invented = self.draft(dressed.replace("- Fixed it.", "- Fixed it in 999 seconds using `imaginary_api`."), "invented.md")
+        result = self.rejected("lint", invented, "--theme", "trailer", "--plain", plain, status=1)
+        self.assertIn("has a number the plain one does not: 999", result.stdout)
+        self.assertIn("has code the plain one does not: `imaginary_api`", result.stdout)
+        self.rejected("save", plain, "--themed", invented, "--theme", "trailer", pattern=r"number the plain one does not: 999", status=1)
+        self.assertFalse((self.home / "history").exists())
+        self.configure(extra_sections=["Build Health"])
+        counted = self.draft(plain_text + "*Build Health*: 75 of 76 green\n- Same as yesterday.\n", "counted.md")
+        themed = dressed + "*Build Health*: 75 of 76 green\n- Same as yesterday.\n"
+        self.success("lint", self.draft(themed, "themed-counted.md"), "--theme", "trailer", "--plain", counted)
+        wrong = self.draft(themed.replace("75 of 76", "76 of 76"), "wrong.md")
+        self.rejected("lint", wrong, "--theme", "trailer", "--plain", counted, pattern=r"lost the number 75", status=1)
+
     def test_pig_latin_is_done_by_rule_and_leaves_facts_alone(self):
         text = (f"*Shipped*\n- [PAY-1203]({TICKET}) (Done): Reviewed the quick retry for Grace in `billing-api` "
                 f"([billing-api#412]({PULL})). Merged 14:20 UTC, yes.\n*Heads Up*\n- Out Friday 01-09.\n")
         plain = self.draft(text, "plain.md")
         out = self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout
-        self.assertIn(f"- [PAY-1203]({TICKET}) (Done): Eviewedray ethay ickquay etryray orfay Grace inway `billing-api` "
-                      f"([billing-api#412]({PULL})). Ergedmay 14:20 UTC, esyay.", out)
-        self.assertIn("- Outway Friday 01-09.", out)
+        self.assertIn(f"- [PAY-1203]({TICKET}) (Done): Reviewed ethay ickquay etryray orfay Grace inway `billing-api` "
+                      f"([billing-api#412]({PULL})). Merged 14:20 UTC, esyay.", out)
+        self.assertIn("- Out Friday 01-09.", out)
         self.assertRegex(out.splitlines()[0], r"^:pig(_nose)?: \*Shipped\*$")
         self.success("lint", self.draft(out, "pig.md"), "--theme", "pig-latin", "--plain", plain)
+
+    def test_pig_latin_never_renames_a_person(self):
+        text = "*Blocked*\n- Grace is waiting on Alice since Monday. Alice said the vendor is slow.\n"
+        out = self.success("transform", "pig-latin", self.draft(text, "plain.md"), "--seed", "fixed").stdout
+        self.assertIn("- Grace isway aitingway onway Alice incesay Monday. Alice aidsay ethay endorvay isway owslay.", out)
+
+    def test_pig_latin_keeps_heading_emoji_and_an_extra_sections_text(self):
+        self.configure(emoji={"mode": "always", "position": "after", "sections": {"Shipped": [":rocket:"]}}, extra_sections=["Build Health"])
+        text = "*Shipped* :rocket:\n- Fixed the build.\n*Build Health*: 75 of 76 green\n- Same as yesterday.\n"
+        plain = self.draft(text, "plain.md")
+        self.success("lint", plain)
+        out = self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout
+        self.assertRegex(out.splitlines()[0], r"^\*Shipped\* :pig(_nose)?:$")
+        self.assertIn("*Build Health*: 75 of 76 green", out)
+        self.success("lint", self.draft(out, "pig.md"), "--theme", "pig-latin", "--plain", plain)
+
+    def test_a_custom_theme_with_null_rolls_is_one_used_only_by_name(self):
+        self.configure(themes={"custom": [{"id": "space-opera", "name": "Space opera", "voice": "Grand.", "rolls": None}]})
+        listing = {line.split("\t")[0]: line.split("\t")[1] for line in self.success("theme").stdout.splitlines()}
+        self.assertEqual(listing["space-opera"], "off the die")
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--seed", "s6")["theme"], "nature")
+        self.assertIn("== voice", self.success("theme", "space-opera").stdout)
+
+    def test_a_save_that_fails_leaves_the_earlier_record_as_it_was(self):
+        plain = self.draft(GOOD, "plain.md")
+        themed_text = GOOD
+        for label, line in self.themed("telegram").items():
+            themed_text = themed_text.replace(f"*{label}*", line)
+        themed = self.draft(themed_text, "themed.md")
+        self.success("save", plain, "--themed", themed, "--theme", "telegram", "--roll", "16", "--now", "2026-01-05T22:00:00Z")
+        history = self.home / "history"
+        names = ("2026-01-05.md", "2026-01-05.themed.md", "log.json")
+        before = {name: (history / name).read_bytes() for name in names}
+        later = self.draft(GOOD + "- Late addition.\n", "later.md")
+        later_themed = self.draft(themed_text + "- Late addition.\n", "later-themed.md")
+        args = ("save", later, "--themed", later_themed, "--theme", "telegram", "--replace", "--now", "2026-01-05T23:00:00Z")
+
+        (history / ".log.json.new").mkdir()                                   # the log cannot be staged
+        self.rejected(*args, pattern=r"not saved, and nothing was changed", status=2)
+        self.assertEqual({name: (history / name).read_bytes() for name in names}, before)
+        (history / ".log.json.new").rmdir()
+
+        (history / "2026-01-05.themed.md").unlink()                           # the themed file's place is taken by a folder
+        (history / "2026-01-05.themed.md").mkdir()
+        self.rejected(*args, pattern=r"is in the way and is not a file", status=2)
+        self.assertEqual((history / "2026-01-05.md").read_bytes(), before["2026-01-05.md"])
+        self.assertEqual((history / "log.json").read_bytes(), before["log.json"])
+        (history / "2026-01-05.themed.md").rmdir()
+
+        self.success(*args)
+        self.assertIn("Late addition", (history / "2026-01-05.md").read_text(encoding="utf-8"))
+        self.assertIn("Late addition", (history / "2026-01-05.themed.md").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((history / "log.json").read_text(encoding="utf-8"))[0]["saved_at"], "2026-01-05T23:00:00Z")
+        self.assertEqual(sorted(path.name for path in history.iterdir()), sorted(names))     # nothing staged is left behind
 
     def test_a_themed_status_is_saved_beside_its_plain_twin(self):
         plain = self.draft(GOOD, "plain.md")
@@ -701,6 +829,35 @@ class StandupTests(unittest.TestCase):
         after = self.occasions("2027-01-02T12:00:00Z")[1]["new-year"]
         self.assertEqual(after["when"], "yesterday")
 
+    def test_when_two_occurrences_are_near_the_one_coming_up_is_reported(self):
+        wide = {"id": "friday-13-wide", "name": "Friday the 13th", "when": {"weekday_day": {"weekday": 5, "day": 13}},
+                "lead_days": 14, "after_days": 14, "countdown": True}
+        self.configure(occasions={"custom": [wide], "disabled": ["friday-the-13th"]})
+        told = lambda now: self.occasions(now)[1]["friday-13-wide"]                 # Fridays: 2026-02-13 and 2026-03-13
+        self.assertEqual(told("2026-02-26T12:00:00Z")["when"], "13 days ago")      # only February's is near
+        both = told("2026-02-27T12:00:00Z")                                        # February's afterglow and March's lead
+        self.assertEqual((both["when"], both["countdown"], both["date"]), ("in 14 days", "Friday the 13th: 14 days to go", "2026-03-13"))
+        self.assertEqual(told("2026-02-28T12:00:00Z")["when"], "in 13 days")
+        self.assertEqual(told("2026-03-13T12:00:00Z")["when"], "today")
+        self.assertEqual(self.occasions("2027-01-03T12:00:00Z")[1]["new-year"]["when"], "2 days ago")   # an afterglow with nothing coming
+
+    def test_a_day_that_never_happens_is_refused(self):
+        def merge(when):
+            fragment = self.tmp / "fragment.json"
+            fragment.write_text(json.dumps({"occasions": {"custom": [{"id": "odd-day", "name": "Odd day", "when": when}]}}), encoding="utf-8")
+            return self.run_cli("configure", "--merge", str(fragment))
+        self.success("configure", "--merge", self.draft('{"max_bullets": 9}', "start.json"))
+        settings = self.home / "config.json"
+        before = settings.read_text(encoding="utf-8")
+        for when, pattern in (({"month": 4, "day": 31}, r"April has no day 31"), ({"month": 2, "day": 30}, r"February has no day 30")):
+            with self.subTest(when=when):
+                result = merge(when)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertRegex(result.stderr, pattern)
+                self.assertEqual(settings.read_text(encoding="utf-8"), before)
+        self.assertEqual(merge({"month": 2, "day": 29}).returncode, 0)
+        self.assertEqual(self.occasions("2028-02-29T12:00:00Z")[1]["odd-day"]["when"], "today")
+
     def test_an_occasion_can_suggest_a_theme(self):
         pirate = self.occasions("2026-09-19T12:00:00Z")[1]["talk-like-a-pirate-day"]
         self.assertEqual(pirate["theme"], "pirate")
@@ -744,6 +901,8 @@ class StandupTests(unittest.TestCase):
         path = self.draft(festive, "festive.md")
         self.success("lint", path, "--occasion", "halloween", "--plain", plain)
         self.lint_fails(festive, r"emoji are switched off")
+        two = self.draft(festive.replace("- Halloween: 4 days to go", "- Halloween: 4 days to go\n- And 13 ghosts."), "two.md")
+        self.rejected("lint", two, "--occasion", "halloween", "--plain", plain, pattern=r"has 2 more lines than the plain one", status=1)
         both = self.success("headings", "--theme", "pirate", "--occasion", "halloween", "--seed", "fixed").stdout
         self.assertIn("theme=pirate", both)
         self.assertIn("occasion=halloween", both)
