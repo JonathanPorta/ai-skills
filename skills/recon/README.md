@@ -1,5 +1,7 @@
 # Recon
 
+<img src="assets/icon.svg" width="72" height="72" alt="Recon icon">
+
 `recon` captures a public website as a self-contained research pack. Capture
 detail scales from a one-page "what's the vibe?" summary to a snapshot that
 replays the site at its original hostname in Docker.
