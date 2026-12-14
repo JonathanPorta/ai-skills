@@ -18,16 +18,18 @@ It never overwrites a file that is already there.
   config.json            settings (optional)
   profile.md             the profile, unless config.json points elsewhere
   inbox.md               notes waiting for the next status
-  state.json             banked inspiration for the dice
+  state.json             banked inspiration for the dice, a campaign in progress, an open poll
   history/               or wherever "history" in config.json points
     2026-01-05.md        each status as posted (the plain one, when it was themed)
     2026-01-05.themed.md the themed version, when there was one
     2026-01-05.inbox.md  the notes that status used
     log.json             per status: when it was saved, items per section, theme and roll
+    achievements.json    achievements earned, each with its date
 ```
 
 The reporting window starts from the latest entry in `log.json`. The item counts
-are kept so that streaks can be worked out later without re-reading old statuses.
+are kept so that streaks and achievements are worked out without re-reading old
+statuses.
 
 ## config.json
 
@@ -54,6 +56,7 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `themes` | offered | Themes and the die: `offer`, `nudge_after`, `intensity`, `emoji`, `quiet_words`, `bonus_section`, `advantage_section`, `disabled`, `custom`. See [emoji, themes and dice](themes.md). |
 
 | `occasions` | offered | Holidays, tournaments and countdowns: `apply`, `emoji`, `enabled`, `disabled`, `custom`. See [occasions](occasions.md). |
+| `achievements` | on | Streak achievements: `enabled`, `announce`. See [campaigns, polls, streaks and achievements](games.md). |
 | `setup_done` | `false` | Whether the [setup interview](setup-interview.md) has been run. Until it has, the hints offer it. |
 
 `standup.py configure --merge FILE` lays a JSON fragment over `config.json`:

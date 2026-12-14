@@ -68,9 +68,14 @@ DEFAULTS = {
         "disabled": [],
         "custom": [],
     },
+    "achievements": {
+        "enabled": True,
+        "announce": "notes",
+    },
     "setup_done": False,
 }
-NESTED = ("emoji", "themes", "occasions")
+NESTED = ("emoji", "themes", "occasions", "achievements")
+NUMBER_EMOJI = (":one:", ":two:", ":three:", ":four:", ":five:")
 INTENSITIES = ("pinch", "seasoned", "full")
 TRANSFORMS = ("pig-latin",)
 SURGE_CHANCE = 0.05
@@ -368,6 +373,10 @@ def validate_config(config: dict, path: Path, emoji_sections_given: bool = False
     validate_emoji(config, path, emoji_sections_given)
     validate_themes(config, path)
     validate_occasions(config, path)
+    if not isinstance(config["achievements"]["enabled"], bool):
+        raise Problem(f"{path}: achievements 'enabled' must be true or false")
+    if config["achievements"]["announce"] not in ("notes", "heads-up", "off"):
+        raise Problem(f"{path}: achievements 'announce' must be notes, heads-up or off")
     if not isinstance(config["setup_done"], bool):
         raise Problem(f"{path}: 'setup_done' must be true or false")
     return config
@@ -804,16 +813,93 @@ def pig_latin(text: str) -> str:
 
 
 def read_state(home: Path) -> dict:
+    """What carries between statuses: banked inspiration, a campaign in progress, a poll the team is answering."""
     path = home / "state.json"
-    state = {"inspiration": 0}
+    state = {"inspiration": 0, "campaign": None, "poll": None}
     if path.exists():
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("inspiration"), int) and loaded["inspiration"] >= 0:
-                state["inspiration"] = loaded["inspiration"]
         except ValueError as error:
             raise Problem(f"{path} is not valid JSON: {error}") from error
+        if isinstance(loaded, dict):
+            if isinstance(loaded.get("inspiration"), int) and loaded["inspiration"] >= 0:
+                state["inspiration"] = loaded["inspiration"]
+            campaign = loaded.get("campaign")
+            if isinstance(campaign, dict) and isinstance(campaign.get("theme"), str) and isinstance(campaign.get("days"), int):
+                try:
+                    date.fromisoformat(campaign.get("start", ""))
+                    state["campaign"] = {"theme": campaign["theme"], "start": campaign["start"], "days": campaign["days"]}
+                except (TypeError, ValueError):
+                    pass
+            poll = loaded.get("poll")
+            if isinstance(poll, dict) and isinstance(poll.get("options"), list) and all(isinstance(item, str) for item in poll["options"]):
+                state["poll"] = {"date": str(poll.get("date", "")), "options": poll["options"]}
     return state
+
+
+def write_state(home: Path, state: dict) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def campaign_now(state: dict, today: date, config: dict) -> dict | None:
+    """The campaign's theme and which working day of it today is, or None when there is none or it has run out."""
+    campaign = state.get("campaign")
+    if not campaign:
+        return None
+    start = date.fromisoformat(campaign["start"])
+    if today < start:
+        return None
+    day = (1 if start.isoweekday() in config["workdays"] else 0) + workdays_between(start, today, config["workdays"])
+    day = max(day, 1)
+    if day > campaign["days"]:
+        return None
+    return {"theme": campaign["theme"], "day": day, "days": campaign["days"]}
+
+
+def command_campaign(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Start, end or show a campaign: one theme for a run of working days."""
+    state = read_state(home)
+    today = now_utc(args).date()
+    if args.action == "start":
+        if not args.theme:
+            raise Problem("campaign start needs a theme id; see the theme command for the list")
+        theme = find_theme(config, args.theme)
+        if not 2 <= args.days <= 20:
+            raise Problem("--days must be between 2 and 20 working days")
+        state["campaign"] = {"theme": theme["id"], "start": today.isoformat(), "days": args.days}
+        write_state(home, state)
+    elif args.action == "end":
+        state["campaign"] = None
+        write_state(home, state)
+    current = campaign_now(state, today, config)
+    if not current:
+        print("campaign=none")
+        return 0
+    theme = find_theme(config, current["theme"])
+    print(f"campaign=day {current['day']} of {current['days']}")
+    print(f"theme={theme['id']}")
+    print(f"name={theme['name']}")
+    return 0
+
+
+def command_poll(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Offer the team a choice of themes for the next status, as a line they answer with a reaction."""
+    table = roll_table(config)
+    enabled = sorted({theme["id"]: theme for theme in table.values()}.values(), key=lambda theme: theme["id"])
+    if not 2 <= args.options <= len(NUMBER_EMOJI):
+        raise Problem(f"--options must be between 2 and {len(NUMBER_EMOJI)}")
+    if len(enabled) < args.options:
+        raise Problem("not enough themes switched on to offer a choice")
+    today = now_utc(args).date()
+    picked = random.Random(args.seed or today.isoformat()).sample(enabled, args.options)
+    state = read_state(home)
+    state["poll"] = {"date": today.isoformat(), "options": [theme["id"] for theme in picked]}
+    write_state(home, state)
+    choices = "  ".join(f"{NUMBER_EMOJI[index]} {theme['name']}" for index, theme in enumerate(picked))
+    print(f"options={','.join(theme['id'] for theme in picked)}")
+    print(f"line=Pick the theme of my next status with a reaction: {choices}")
+    return 0
 
 
 def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
@@ -826,6 +912,36 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         print(f"reason=the status mentions '{hushed[0]}'; no theme today unless the user insists (--force)")
         return 0
     state = read_state(home)
+    if args.pick is not None:
+        poll = state.get("poll")
+        if not poll:
+            raise Problem("there is no poll to pick from; the poll command starts one")
+        if not 1 <= args.pick <= len(poll["options"]):
+            raise Problem(f"--pick must be between 1 and {len(poll['options'])}")
+        theme = find_theme(config, poll["options"][args.pick - 1])
+        state["poll"] = None
+        write_state(home, state)
+        print("quiet=no")
+        print(f"picked={args.pick}")
+        print(f"theme={theme['id']}")
+        print(f"name={theme['name']}")
+        print(f"intensity={themes['intensity']}")
+        print("surge=none")
+        print(f"inspiration={state['inspiration']}")
+        print(f"say=The team picked {args.pick}: {theme['name']}.")
+        return 0
+    campaign = campaign_now(state, now_utc(args).date(), config)
+    if campaign and not (args.reroll or args.ignore_campaign):
+        theme = find_theme(config, campaign["theme"])
+        print("quiet=no")
+        print(f"campaign=day {campaign['day']} of {campaign['days']}")
+        print(f"theme={theme['id']}")
+        print(f"name={theme['name']}")
+        print(f"intensity={themes['intensity']}")
+        print("surge=none")
+        print(f"inspiration={state['inspiration']}")
+        print(f"say=Campaign week, day {campaign['day']} of {campaign['days']}: {theme['name']}.")
+        return 0
     if args.reroll:
         if state["inspiration"] < 1:
             raise Problem("no inspiration banked; a natural 20 earns one")
@@ -849,8 +965,7 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     if natural == 20:
         state["inspiration"] += 1
     if args.reroll or natural == 20:
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        write_state(home, state)
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
@@ -1133,6 +1248,9 @@ def command_window(args: argparse.Namespace, home: Path, config: dict) -> int:
             break
         plain_run += 1
     nudge = config["themes"]["offer"] == "ask" and plain_run >= config["themes"]["nudge_after"]
+    campaign = campaign_now(read_state(home), now.date(), config)
+    if campaign:
+        print(f"campaign=day {campaign['day']} of {campaign['days']} ({campaign['theme']})")
     print(f"statuses_since_theme={plain_run}")
     print(f"nudge={'yes' if nudge else 'no'}")
     print(f"history={history}")
@@ -1178,14 +1296,23 @@ def command_hints(args: argparse.Namespace, home: Path, config: dict) -> int:
             lines.append('"plain one" to drop the theme')
         else:
             lines.append('"give it a theme" or "roll for it": a twenty-sided die picks a voice; the facts stay as they are')
-        banked = read_state(home)["inspiration"]
-        if banked:
-            lines.append(f'"spend my inspiration" to reroll ({banked} banked from a natural 20)')
+        state = read_state(home)
+        if state["inspiration"]:
+            lines.append(f'"spend my inspiration" to reroll ({state["inspiration"]} banked from a natural 20)')
+        campaign = campaign_now(state, now_utc(args).date(), config)
+        if campaign:
+            lines.append(f'"end the campaign" to stop the {campaign["theme"]} campaign (day {campaign["day"]} of {campaign["days"]})')
+        elif not themed:
+            lines.append('"start a campaign" for one theme all week, or "let the team pick" to offer them a choice')
+        if state["poll"]:
+            lines.append(f'"the team picked 2" (or 1 to {len(state["poll"]["options"])}) to use their choice from the poll')
     if config["occasions"]["apply"] == "offer" and not themed:
         for occasion, state in active_occasions(config, now_utc(args).date()):
             lines.append(f'"make it festive" for {occasion["name"]} ({state["phrase"]})')
     lines.append('"note for my status: ..." to keep something for Heads Up')
     lines.append('"it is posted" to file this one in your history')
+    if config["achievements"]["enabled"]:
+        lines.append('"streaks" to see your streaks and achievements')
     if not config["setup_done"]:
         lines.append('"set me up" to tell me your interests (teams, games, holidays your team shares) so a status can be festive now and then')
     print("Things you can say:")
@@ -1227,6 +1354,109 @@ def command_inbox(args: argparse.Namespace, home: Path, config: dict) -> int:
     path = home / "inbox.md"
     if path.exists():
         sys.stdout.write(path.read_text(encoding="utf-8"))
+    return 0
+
+
+def run_lengths(flags: list[bool]) -> tuple[int, int]:
+    """(the run of True at the end, the longest run of True)."""
+    best = current = 0
+    for flag in flags:
+        current = current + 1 if flag else 0
+        best = max(best, current)
+    return current, best
+
+
+def measure(log: list[dict], config: dict, today: date) -> dict:
+    """Everything the streaks and achievements are worked out from. Statuses saved before counts were kept are unknown."""
+    entries = sorted(log, key=lambda entry: entry["date"])
+    shipped_label = config["themes"]["bonus_section"] or config["sections"][0]
+    blocked_label = config["themes"]["advantage_section"] or (config["sections"][2] if len(config["sections"]) > 2 else "")
+    counted = [entry for entry in entries if isinstance(entry.get("sections"), dict)]
+    shipping = run_lengths([entry["sections"].get(shipped_label, 0) >= 1 for entry in counted])
+    unblocked = run_lengths([entry["sections"].get(blocked_label, 0) == 0 for entry in counted]) if blocked_label else (0, 0)
+    days = sorted({date.fromisoformat(entry["date"]) for entry in entries if date.fromisoformat(entry["date"]).isoweekday() in config["workdays"]})
+    joined = [index > 0 and previous_workday(day, config["workdays"]) == days[index - 1] for index, day in enumerate(days)]
+    posting_now = posting_best = run = 0
+    for index, day in enumerate(days):
+        run = run + 1 if joined[index] else 1
+        posting_best = max(posting_best, run)
+    alive = bool(days) and days[-1] >= previous_workday(today, config["workdays"])
+    posting_now = run if alive else 0
+    built_in = {theme["id"] for theme in load_pack()["themes"]}
+    used = {entry.get("theme") for entry in entries if entry.get("theme")}
+    return {
+        "statuses": len(entries),
+        "posting_streak": posting_now, "posting_best": posting_best,
+        "shipping_streak": shipping[0], "shipping_best": shipping[1],
+        "unblocked_streak": unblocked[0], "unblocked_best": unblocked[1],
+        "shipped_in_one": max([entry["sections"].get(shipped_label, 0) for entry in counted] or [0]),
+        "themed": sum(1 for entry in entries if entry.get("theme")),
+        "festive": sum(1 for entry in entries if entry.get("occasion")),
+        "rolls": sorted({entry["roll"] for entry in entries if isinstance(entry.get("roll"), int)}),
+        "every_theme": 1 if built_in <= used else 0,
+        "themes_used": len(used & built_in), "themes_total": len(built_in),
+    }
+
+
+def progress(rule: dict, measures: dict) -> tuple[int, int]:
+    """(how far along, how far it has to go) for one achievement."""
+    (key, target), = rule.items()
+    if key == "rolled":
+        return (1 if target in measures["rolls"] else 0), 1
+    if key == "every_theme":
+        return measures["themes_used"], measures["themes_total"]
+    best = {"posting_streak": "posting_best", "shipping_streak": "shipping_best", "unblocked_streak": "unblocked_best"}.get(key, key)
+    return min(measures[best], target), target
+
+
+def load_achievements() -> list[dict]:
+    return json.loads((ASSETS / "achievements.json").read_text(encoding="utf-8"))["achievements"]
+
+
+def read_earned(history: Path) -> dict:
+    path = history / "achievements.json"
+    if not path.exists():
+        return {}
+    try:
+        earned = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise Problem(f"{path} is not valid JSON: {error}") from error
+    return earned if isinstance(earned, dict) else {}
+
+
+def newly_earned(history: Path, measures: dict, day: str) -> list[dict]:
+    """Record achievements earned as of this status and return the new ones. Once earned, always earned."""
+    earned = read_earned(history)
+    fresh = []
+    for achievement in load_achievements():
+        done, target = progress(achievement["rule"], measures)
+        if done >= target and achievement["id"] not in earned:
+            earned[achievement["id"]] = day
+            fresh.append(achievement)
+    if fresh:
+        (history / "achievements.json").write_text(json.dumps(earned, indent=2) + "\n", encoding="utf-8")
+    return fresh
+
+
+def command_streaks(args: argparse.Namespace, home: Path, config: dict) -> int:
+    """Print streaks, totals and achievements, all worked out from the history log."""
+    history = history_dir(home, config)
+    measures = measure(read_log(history), config, now_utc(args).date())
+    for key in ("statuses", "posting_streak", "posting_best", "shipping_streak", "shipping_best", "unblocked_streak", "unblocked_best", "themed", "festive"):
+        print(f"{key}={measures[key]}")
+    if not config["achievements"]["enabled"]:
+        return 0
+    earned = read_earned(history)
+    known = load_achievements()
+    print("-- earned")
+    for achievement in known:
+        if achievement["id"] in earned:
+            print(f"{achievement['id']}\t{earned[achievement['id']]}\t{achievement['name']}\t{achievement['line']}")
+    print("-- to come")
+    for achievement in known:
+        if achievement["id"] not in earned:
+            done, target = progress(achievement["rule"], measures)
+            print(f"{achievement['id']}\t{done} of {target}\t{achievement['name']}\t{achievement['line']}")
     return 0
 
 
@@ -1301,6 +1531,16 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     print(f"saved {target}")
     if themed_text is not None:
         print(f"saved {themed_target}")
+    if config["achievements"]["enabled"]:
+        announce = config["achievements"]["announce"]
+        for achievement in newly_earned(history, measure(read_log(history), config, now.date()), day):
+            if announce == "off":            # still recorded; the streaks command shows it
+                continue
+            print(f"achievement={achievement['name']}: {achievement['line']}")
+            if announce == "heads-up":
+                home.mkdir(parents=True, exist_ok=True)
+                with inbox.open("a", encoding="utf-8") as notes:
+                    notes.write(f"- {day} Achievement unlocked: {achievement['name']}. {achievement['line']}\n")
     return 0
 
 
@@ -1370,6 +1610,20 @@ def main() -> int:
     roll.add_argument("--reroll", action="store_true", help="spend one banked inspiration to roll again")
     roll.add_argument("--force", action="store_true", help="roll even though the status mentions a quiet word")
     roll.add_argument("--seed", help="roll from this seed, to reproduce a roll")
+    roll.add_argument("--pick", type=int, metavar="N", help="use option N of the poll the team answered, instead of rolling")
+    roll.add_argument("--ignore-campaign", action="store_true", help="roll the die even though a campaign is on")
+    roll.add_argument("--now", help=argparse.SUPPRESS)
+    campaign = add("campaign", command_campaign, "Show, start or end a campaign: one theme for a run of working days.")
+    campaign.add_argument("action", nargs="?", choices=("start", "end"))
+    campaign.add_argument("theme", nargs="?")
+    campaign.add_argument("--days", type=int, default=5, help="working days the campaign lasts (default 5)")
+    campaign.add_argument("--now", help=argparse.SUPPRESS)
+    poll = add("poll", command_poll, "Offer the team a choice of themes for the next status, as a line they answer with a reaction.")
+    poll.add_argument("--options", type=int, default=3, help="how many themes to offer (2 to 5, default 3)")
+    poll.add_argument("--seed", help=argparse.SUPPRESS)
+    poll.add_argument("--now", help=argparse.SUPPRESS)
+    streaks = add("streaks", command_streaks, "Print streaks, totals and achievements, worked out from the history log.")
+    streaks.add_argument("--now", help=argparse.SUPPRESS)
     theme = add("theme", command_theme, "Print the brief for one theme, or list the themes and their rolls.")
     theme.add_argument("id", nargs="?")
     theme.add_argument("--intensity", choices=INTENSITIES)

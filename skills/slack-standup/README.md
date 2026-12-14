@@ -34,6 +34,12 @@ about what you and your team follow, and writes your settings from the answers.
 See [occasions](references/occasions.md) and the
 [setup interview](references/setup-interview.md).
 
+A theme can run all week as a campaign, or the team can pick it with a reaction.
+Each filed status also counts toward streaks (days in a row, statuses in a row
+with something shipped) and a few achievements, worked out from your history and
+shown when you ask. See
+[campaigns, polls, streaks and achievements](references/games.md).
+
 Read [SKILL.md](SKILL.md) for the agent procedure, [configuration](references/configuration.md)
 for the local files, [writing lines](references/writing-lines.md) for examples, and
 [evaluation](references/evaluation.md) for judging real statuses.
@@ -64,14 +70,16 @@ so a status picks up work done in sessions the current one never saw.
   - `note` and `inbox` keep and list notes for the next status.
   - `headings` prints the heading lines for a status, with emoji when the settings and the draw say so.
   - `roll`, `theme` and `transform` roll for a theme, print its brief, and apply a theme done by rule.
+  - `campaign` holds one theme for a run of working days; `poll` and `roll --pick` let the team choose one.
+  - `streaks` prints streaks and achievements, worked out from the history.
   - `hints` prints what you can say next, so the features are discoverable.
   - `occasions` prints what is on today; `setup` and `configure --merge` support the setup interview.
   - `lint` checks a draft: section order, bullets, link form and link text; with `--theme` and `--plain`,
     that a themed draft kept every fact of its plain twin.
   - `copy-command` prints the one command that copies a draft to the clipboard. It never runs it.
   - `save` files a posted status and clears the notes it used. `last` prints the latest.
-- `assets/`: icon, example settings, example profile, a complete example status, and the built-in theme and occasion packs.
-- `references/`: configuration, line-writing examples, emoji and themes, occasions, the setup interview, and the evaluation checklist.
+- `assets/`: icon, example settings, example profile, a complete example status, and the built-in theme, occasion and achievement packs.
+- `references/`: configuration, line-writing examples, emoji and themes, occasions, campaigns and streaks, the setup interview, and the evaluation checklist.
 
 A draft always goes to a file. With the sibling [oneoff](../oneoff/) skill
 installed it is written and handed over that skill's way, in the AI scratch
@@ -89,6 +97,7 @@ extra sections, both link forms, emoji settings and their draw, the die (bonus,
 advantage, the two special faces, inspiration, surges, quiet days), every built-in
 theme, the plain-twin check, the Pig Latin transform, a history folder elsewhere,
 occasion windows (fixed dates, nth weekdays, spans, countdowns), festive headings,
-the settings merge (a bad fragment changes nothing),
+the settings merge (a bad fragment changes nothing), campaigns across a weekend,
+the team poll, streaks, achievements earned once and announced as configured,
 and that the shipped examples pass their own check.
 They verify form. Whether a status is true is judged against its sources.

@@ -850,7 +850,7 @@ class StandupTests(unittest.TestCase):
     def test_documented_settings_examples_are_accepted(self):
         """Every JSON example in the references must merge into a fresh settings file."""
         checked = 0
-        for name in ("references/themes.md", "references/occasions.md", "references/setup-interview.md"):
+        for name in ("references/themes.md", "references/occasions.md", "references/setup-interview.md", "references/games.md"):
             blocks = (SKILL / name).read_text(encoding="utf-8").split("```json\n")[1:]
             for index, block in enumerate(blocks):
                 body = block.split("```", 1)[0].strip()
@@ -861,6 +861,168 @@ class StandupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, f"{name} example {index + 1}: {result.stderr}")
                 checked += 1
         self.assertGreaterEqual(checked, 5)
+
+    # ------------------------------------------------------------ campaigns, polls, streaks, achievements
+
+    def test_a_campaign_holds_one_theme_for_a_run_of_working_days(self):
+        path = self.draft(GOOD)
+        self.assertEqual(self.facts("campaign")["campaign"], "none")
+        self.rejected("campaign", "start", pattern=r"needs a theme id", status=2)
+        self.rejected("campaign", "start", "nope", pattern=r"no theme called 'nope'", status=2)
+        self.rejected("campaign", "start", "pirate", "--days", "1", pattern=r"between 2 and 20", status=2)
+        started = self.facts("campaign", "start", "pirate", "--now", "2026-01-07T12:00:00Z")          # a Wednesday
+        self.assertEqual((started["campaign"], started["theme"]), ("day 1 of 5", "pirate"))
+        self.assertEqual(self.facts("window", "--now", "2026-01-08T12:00:00Z")["campaign"], "day 2 of 5 (pirate)")
+        monday = self.facts("roll", path, "--seed", "s6", "--now", "2026-01-12T12:00:00Z")          # the weekend is not counted
+        self.assertEqual((monday["campaign"], monday["theme"]), ("day 4 of 5", "pirate"))
+        self.assertEqual(monday["say"], "Campaign week, day 4 of 5: Pirate.")
+        self.assertNotIn("rolls", monday)
+        self.assertIn('"end the campaign" to stop the pirate campaign (day 4 of 5)',
+                      self.success("hints", "--now", "2026-01-12T12:00:00Z").stdout)
+        anyway = self.facts("roll", path, "--seed", "s6", "--ignore-campaign", "--now", "2026-01-12T12:00:00Z")
+        self.assertEqual((anyway["rolls"], anyway["theme"]), ("5", "nature"))
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-13T12:00:00Z")["campaign"], "day 5 of 5")
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-14T12:00:00Z")["campaign"], "none")
+        self.assertEqual(self.facts("roll", path, "--seed", "s6", "--now", "2026-01-14T12:00:00Z")["theme"], "nature")
+        self.assertNotIn("campaign", self.facts("window", "--now", "2026-01-14T12:00:00Z"))
+
+    def test_a_campaign_gives_way_to_a_serious_day_and_can_be_ended(self):
+        self.success("campaign", "start", "noir", "--days", "3", "--now", "2026-01-10T12:00:00Z")    # a Saturday
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-12T12:00:00Z")["campaign"], "day 1 of 3")
+        serious = self.draft(GOOD.replace("Out Friday 01-09.", "Postmortem for Monday's outage is Friday."))
+        hushed = self.facts("roll", serious, "--now", "2026-01-12T12:00:00Z")
+        self.assertEqual(hushed["quiet"], "yes")
+        self.assertNotIn("theme", hushed)
+        self.assertEqual(self.facts("campaign", "end", "--now", "2026-01-12T12:00:00Z")["campaign"], "none")
+        self.assertIn('"start a campaign"', self.success("hints", "--now", "2026-01-12T12:00:00Z").stdout)
+
+    def test_the_team_can_pick_the_theme_from_a_poll(self):
+        path = self.draft(GOOD)
+        self.rejected("roll", path, "--pick", "1", pattern=r"there is no poll to pick from", status=2)
+        self.rejected("poll", "--options", "1", pattern=r"between 2 and 5", status=2)
+        self.rejected("poll", "--options", "6", pattern=r"between 2 and 5", status=2)
+        poll = self.facts("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.assertEqual(poll, self.facts("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z"))
+        options = poll["options"].split(",")
+        self.assertEqual(len(set(options)), 3)
+        self.assertRegex(poll["line"], r"^Pick the theme of my next status with a reaction: :one: .+  :two: .+  :three: .+$")
+        self.success("lint", self.draft(GOOD + f"- {poll['line']}\n", "with-poll.md"))                # the line fits a status
+        self.assertIn('"the team picked 2" (or 1 to 3)', self.success("hints").stdout)
+        self.rejected("roll", path, "--pick", "4", pattern=r"--pick must be between 1 and 3", status=2)
+        picked = self.facts("roll", path, "--pick", "2")
+        self.assertEqual((picked["theme"], picked["picked"]), (options[1], "2"))
+        self.assertTrue(picked["say"].startswith("The team picked 2: "))
+        self.rejected("roll", path, "--pick", "2", pattern=r"there is no poll to pick from", status=2)
+        self.assertEqual(len(self.facts("poll", "--options", "5")["options"].split(",")), 5)
+        self.configure(themes={"disabled": "bureaucrat pirate noir nature patch-notes captains-log commentator weather telegram shakespeare pig-latin trailer".split()})
+        self.rejected("poll", pattern=r"not enough themes switched on", status=2)
+
+    def test_broken_state_is_reported_and_odd_values_are_ignored(self):
+        self.home.mkdir(parents=True)
+        (self.home / "state.json").write_text('{"inspiration": -3, "campaign": {"theme": "pirate", "start": "soon", "days": 5}, "poll": "yes"}', encoding="utf-8")
+        self.assertEqual(self.facts("campaign")["campaign"], "none")
+        self.rejected("roll", self.draft(GOOD), "--reroll", pattern=r"no inspiration banked", status=2)
+        (self.home / "state.json").write_text("{not json", encoding="utf-8")
+        self.rejected("campaign", pattern=r"state\.json is not valid JSON", status=2)
+
+    def streaks(self, now):
+        out = self.success("streaks", "--now", now).stdout
+        counts, _, rest = out.partition("-- earned\n")
+        earned, _, to_come = rest.partition("-- to come\n")
+        rows = lambda block: {line.split("\t")[0]: line.split("\t") for line in block.splitlines() if "\t" in line}
+        return dict(line.split("=", 1) for line in counts.splitlines() if "=" in line), rows(earned), rows(to_come)
+
+    def test_streaks_are_worked_out_from_the_history(self):
+        counts, earned, to_come = self.streaks("2026-01-05T12:00:00Z")
+        self.assertEqual((counts["statuses"], counts["posting_streak"], earned), ("0", "0", {}))
+        self.assertEqual(to_come["first-status"][1], "0 of 1")
+        good = self.draft(GOOD, "good.md")                                                         # one shipped, one blocked
+        reading = self.draft("*WIP'd*\n- Reading the gateway documentation for the retry design.\n", "reading.md")
+        clear = self.draft("*Shipped*\n- Refunds retry once. Merged 14:20 UTC.\n", "clear.md")
+        for day, path in (("05", good), ("06", good), ("07", reading), ("09", good), ("12", clear)):  # no status on Thursday 01-08
+            self.success("save", path, "--now", f"2026-01-{day}T22:00:00Z")
+        counts, earned, to_come = self.streaks("2026-01-12T23:00:00Z")
+        self.assertEqual((counts["statuses"], counts["posting_streak"], counts["posting_best"]), ("5", "2", "3"))   # Friday and Monday join
+        self.assertEqual((counts["shipping_streak"], counts["shipping_best"]), ("2", "2"))
+        self.assertEqual((counts["unblocked_streak"], counts["unblocked_best"]), ("1", "1"))
+        self.assertEqual(list(earned), ["first-status"])
+        self.assertEqual(earned["first-status"][1], "2026-01-05")
+        self.assertEqual((to_come["posting-5"][1], to_come["ten-statuses"][1], to_come["natural-20"][1]), ("3 of 5", "5 of 10", "0 of 1"))
+        self.assertEqual(self.streaks("2026-01-13T12:00:00Z")[0]["posting_streak"], "2")           # still alive the next working day
+        late = self.streaks("2026-01-14T12:00:00Z")[0]
+        self.assertEqual((late["posting_streak"], late["posting_best"]), ("0", "3"))                # a missed day ends it
+
+    def test_achievements_are_earned_once_and_told_as_the_settings_say(self):
+        good = self.draft(GOOD.replace("*Blocked*\n- Sandbox credentials. Waiting on the vendor since Tue 01-06.\n", ""), "good.md")
+        first = self.success("save", good, "--now", "2026-01-08T22:00:00Z").stdout
+        self.assertIn("achievement=First of many: Filed a first status.", first)
+        again = self.success("save", good, "--replace", "--now", "2026-01-08T23:00:00Z").stdout
+        self.assertNotIn("achievement=", again)
+        for day in ("09", "12", "13"):
+            self.assertNotIn("achievement=", self.success("save", good, "--now", f"2026-01-{day}T22:00:00Z").stdout)
+        self.configure(achievements={"announce": "heads-up"})
+        fifth = self.success("save", good, "--now", "2026-01-14T22:00:00Z").stdout                  # five working days across a weekend
+        for name in ("Full week", "On a roll", "Clear road"):
+            self.assertIn(f"achievement={name}: ", fifth)
+        inbox = self.success("inbox").stdout
+        self.assertEqual(inbox.count("Achievement unlocked: "), 3)
+        self.assertIn("- 2026-01-14 Achievement unlocked: Full week. A status on five working days in a row.", inbox)
+        record = json.loads((self.home / "history" / "achievements.json").read_text(encoding="utf-8"))
+        self.assertEqual(record, {"first-status": "2026-01-08", "posting-5": "2026-01-14", "shipping-5": "2026-01-14", "unblocked-5": "2026-01-14"})
+        self.configure(achievements={"announce": "off"})
+        big = self.draft("*Shipped*\n" + "- A thing. Merged.\n" * 5, "big.md")
+        quiet = self.success("save", big, "--now", "2026-01-15T22:00:00Z").stdout
+        self.assertNotIn("achievement=", quiet)
+        self.assertIn("big-day", self.streaks("2026-01-15T23:00:00Z")[1])                          # recorded all the same
+        missed = self.draft("*Blocked*\n- Sandbox credentials. Waiting on the vendor since Tue 01-06.\n", "missed.md")
+        self.success("save", missed, "--now", "2026-01-20T22:00:00Z")
+        counts, earned, _ = self.streaks("2026-01-20T23:00:00Z")
+        self.assertEqual((counts["shipping_streak"], counts["posting_streak"]), ("0", "1"))
+        self.assertIn("shipping-5", earned)                                                        # once earned, kept
+
+    def test_dice_achievements_need_the_roll_on_record(self):
+        plain = self.draft(GOOD, "plain.md")
+        themed_text = GOOD
+        for label, line in self.themed("dungeon-master").items():
+            themed_text = themed_text.replace(f"*{label}*", line)
+        themed = self.draft(themed_text, "themed.md")
+        out = self.success("save", plain, "--themed", themed, "--theme", "dungeon-master", "--now", "2026-01-05T22:00:00Z").stdout
+        self.assertNotIn("Natural 20", out)
+        out = self.success("save", plain, "--themed", themed, "--theme", "dungeon-master", "--roll", "20", "--now", "2026-01-06T22:00:00Z").stdout
+        self.assertIn("achievement=Natural 20: Rolled a natural 20 for a theme.", out)
+        counts, earned, to_come = self.streaks("2026-01-06T23:00:00Z")
+        self.assertEqual(counts["themed"], "2")
+        self.assertEqual(to_come["every-theme"][1], "1 of 13")
+        self.assertEqual(to_come["themed-5"][1], "2 of 5")
+
+    def test_achievements_can_be_switched_off(self):
+        self.configure(achievements={"enabled": False})
+        out = self.success("save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z").stdout
+        self.assertNotIn("achievement=", out)
+        self.assertFalse((self.home / "history" / "achievements.json").exists())
+        listing = self.success("streaks", "--now", "2026-01-05T23:00:00Z").stdout
+        self.assertIn("statuses=1", listing)
+        self.assertNotIn("-- earned", listing)
+        self.assertNotIn('"streaks"', self.success("hints").stdout)
+        for settings, pattern in (({"enabled": "yes"}, r"achievements 'enabled' must be true or false"),
+                                  ({"announce": "loud"}, r"achievements 'announce' must be notes, heads-up or off"),
+                                  ({"volume": 11}, r"unknown achievements setting 'volume'")):
+            with self.subTest(settings=settings):
+                self.configure(achievements=settings)
+                self.rejected("streaks", pattern=pattern, status=2)
+
+    def test_every_built_in_achievement_is_well_formed_and_documented(self):
+        pack = json.loads((SKILL / "assets" / "achievements.json").read_text(encoding="utf-8"))["achievements"]
+        known = {"statuses", "posting_streak", "shipping_streak", "unblocked_streak", "shipped_in_one", "rolled", "themed", "every_theme", "festive"}
+        self.assertEqual(len({item["id"] for item in pack}), len(pack))
+        guide = (SKILL / "references" / "games.md").read_text(encoding="utf-8")
+        for item in pack:
+            with self.subTest(achievement=item["id"]):
+                self.assertEqual(set(item), {"id", "name", "line", "rule"})
+                (measure, target), = item["rule"].items()
+                self.assertIn(measure, known)
+                self.assertGreaterEqual(target, 1)
+                self.assertIn(item["name"], guide)
 
     # ------------------------------------------------------------ the skill stays generic
 

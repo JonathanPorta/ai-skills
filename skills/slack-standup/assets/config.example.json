@@ -47,5 +47,10 @@
     "disabled": [],
     "custom": []
   },
+  "achievements": {
+    "_about": "Streaks and achievements are worked out from the history log. announce: notes (told to you under the draft), heads-up (also kept as a note for the next status), or off.",
+    "enabled": true,
+    "announce": "notes"
+  },
   "setup_done": false
 }

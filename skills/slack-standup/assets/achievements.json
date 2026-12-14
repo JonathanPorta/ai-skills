@@ -1,0 +1,20 @@
+{
+  "_about": "Achievements are worked out from the history log, never claimed. Each rule names one measure and the number that earns it.",
+  "achievements": [
+    {"id": "first-status", "name": "First of many", "line": "Filed a first status.", "rule": {"statuses": 1}},
+    {"id": "ten-statuses", "name": "Regular", "line": "Ten statuses filed.", "rule": {"statuses": 10}},
+    {"id": "fifty-statuses", "name": "Fixture", "line": "Fifty statuses filed.", "rule": {"statuses": 50}},
+    {"id": "hundred-statuses", "name": "Institution", "line": "One hundred statuses filed.", "rule": {"statuses": 100}},
+    {"id": "posting-5", "name": "Full week", "line": "A status on five working days in a row.", "rule": {"posting_streak": 5}},
+    {"id": "posting-20", "name": "Full month", "line": "A status on twenty working days in a row.", "rule": {"posting_streak": 20}},
+    {"id": "shipping-5", "name": "On a roll", "line": "Five statuses in a row with something shipped.", "rule": {"shipping_streak": 5}},
+    {"id": "shipping-10", "name": "Unstoppable", "line": "Ten statuses in a row with something shipped.", "rule": {"shipping_streak": 10}},
+    {"id": "unblocked-5", "name": "Clear road", "line": "Five statuses in a row with nothing blocked.", "rule": {"unblocked_streak": 5}},
+    {"id": "big-day", "name": "Big day", "line": "Five or more things shipped in one status.", "rule": {"shipped_in_one": 5}},
+    {"id": "natural-20", "name": "Natural 20", "line": "Rolled a natural 20 for a theme.", "rule": {"rolled": 20}},
+    {"id": "natural-1", "name": "Survivor", "line": "Rolled a natural 1 and posted it anyway.", "rule": {"rolled": 1}},
+    {"id": "themed-5", "name": "In character", "line": "Five themed statuses.", "rule": {"themed": 5}},
+    {"id": "every-theme", "name": "Collector", "line": "Posted in every built-in theme.", "rule": {"every_theme": 1}},
+    {"id": "festive-3", "name": "Life of the party", "line": "Three festive statuses.", "rule": {"festive": 3}}
+  ]
+}
