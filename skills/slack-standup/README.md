@@ -1,5 +1,7 @@
 # Slack standup
 
+<img src="assets/icon.svg" width="72" height="72" alt="Slack standup icon">
+
 Draft the daily standup status a person posts in their team's chat thread, from
 evidence: what shipped, what is in progress, what is blocked, and what the team
 should know. Every pull request, ticket and wiki page is a named Markdown link.
