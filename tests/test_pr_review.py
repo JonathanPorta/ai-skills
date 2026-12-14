@@ -1,0 +1,334 @@
+"""Exercise the pr-review helper with a stand-in for the gh command.
+
+These tests guard what a user would notice: a review rejected by GitHub because
+one comment named a line outside the diff, a review sent under their name when
+it should have waited for them, their own unsent review discarded, and a
+comment landing on the wrong line. Nothing here reaches a network.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import unittest
+
+try:
+    from tests._fixtures import mkdtemp
+except ImportError:
+    from _fixtures import mkdtemp
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills" / "pr-review"
+SCRIPT = SKILL / "scripts" / "review.py"
+HEAD = "b7ce967c50e5ca13275b24d8825c60d74ebc3774"
+
+DIFF = """diff --git a/roles/indexer/tasks/main.yml b/roles/indexer/tasks/main.yml
+index 1111111..2222222 100644
+--- a/roles/indexer/tasks/main.yml
++++ b/roles/indexer/tasks/main.yml
+@@ -10,6 +10,7 @@ tasks
+   name: indexer
+   state: present
+
+-  enabled: false
++  enabled: true
++  daemon_reload: true
+   become: true
+
+@@ -40,3 +41,4 @@ handlers
+ - name: restart
+   service: indexer
++  listen: restart indexer
+
+diff --git a/roles/indexer/README.md b/roles/indexer/README.md
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/roles/indexer/README.md
+@@ -0,0 +1,3 @@
++# indexer
++
++Runs the indexer.
+diff --git a/old/notes.txt b/old/notes.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/old/notes.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+--- a line that starts with dashes
+-second
+"""
+
+# A stand-in for gh: it appends each call to a log and answers from files beside it.
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+with open(os.path.join(here, "calls.jsonl"), "a") as log:
+    log.write(json.dumps({"args": sys.argv[1:], "host": os.environ.get("GH_HOST"), "stdin": stdin}) + "\n")
+args = sys.argv[1:]
+def answer(name, default):
+    path = os.path.join(here, name)
+    return open(path).read() if os.path.exists(path) else default
+if os.path.exists(os.path.join(here, "fail")):
+    sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+if args[:2] == ["api", "user"]:
+    print("ada")
+elif "-X" in args and "DELETE" in args:
+    print("{}")
+elif "-X" in args and "POST" in args:
+    sent = json.loads(stdin)
+    print(json.dumps({"id": 77, "state": "PENDING" if "event" not in sent else {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[sent["event"]],
+                      "html_url": "https://git.example.com/platform/infra/pull/9#pullrequestreview-77"}))
+elif any(a.endswith("/reviews") for a in args):
+    print(answer("reviews.json", "[]"))
+elif any("diff" in a for a in args):
+    sys.stdout.write(answer("diff.txt", ""))
+else:
+    print(answer("facts.json", "{}"))
+'''
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(mkdtemp(prefix="pr-review-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(FAKE_GH.replace("#!/usr/bin/env python3", f"#!{sys.executable}"), encoding="utf-8")
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        self.diff = self.write("change.diff", DIFF)
+
+    def write(self, name, text):
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def findings(self, *findings, summary="Two things before this merges.", notes=(), name="findings.json"):
+        return self.write(name, json.dumps({"summary": summary, "findings": list(findings), "notes": list(notes)}))
+
+    def run_cli(self, *args, path=None):
+        environment = {key: value for key, value in os.environ.items() if key not in ("GH_HOST", "PR_REVIEW_HOME")}
+        environment["PATH"] = (str(self.bin) + os.pathsep + environment.get("PATH", "")) if path is None else path
+        environment["HOME"] = str(self.tmp / "home")
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=30, env=environment,
+                              stdin=subprocess.DEVNULL)
+
+    def success(self, *args, **kwargs):
+        result = self.run_cli(*args, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def rejected(self, *args, pattern=None, status=2, **kwargs):
+        result = self.run_cli(*args, **kwargs)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        if pattern:
+            self.assertRegex(result.stdout + result.stderr, pattern)
+        return result
+
+    def facts(self, *args):
+        out = self.success(*args).stdout.splitlines()
+        return dict(line.split("=", 1) for line in out if "=" in line and "\t" not in line)
+
+    def calls(self):
+        log = self.bin / "calls.jsonl"
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def payload(self, findings, *extra, mode="colleague"):
+        out = self.tmp / "payload.json"
+        self.success("payload", findings, "--diff", self.diff, "--mode", mode, "--head", HEAD, "--out", str(out), *extra)
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    # ------------------------------------------------------------ which lines can carry a comment
+
+    def test_lines_inside_hunks_can_carry_a_comment_and_no_others(self):
+        table = {(row[0], row[1]): row[2] for row in (line.split("\t") for line in self.success("lines", self.diff).stdout.splitlines())}
+        self.assertEqual(table[("roles/indexer/tasks/main.yml", "RIGHT")], "10-16,41-44")     # added and unchanged lines of the new file
+        self.assertEqual(table[("roles/indexer/tasks/main.yml", "LEFT")], "10-15,40-42")      # removed and unchanged lines of the old one
+        self.assertEqual(table[("roles/indexer/README.md", "RIGHT")], "1-3")                  # a new file
+        self.assertEqual(table[("roles/indexer/README.md", "LEFT")], "")
+        self.assertEqual(table[("old/notes.txt", "LEFT")], "1-2")                             # a deleted file, and a removed line that looks like a header
+        only = self.success("lines", self.diff, "--path", "roles/indexer/README.md").stdout.splitlines()
+        self.assertEqual(len(only), 2)
+
+    def test_check_says_where_each_finding_lands(self):
+        path = self.findings(
+            {"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "Enabled whatever the state is."},
+            {"path": "roles/indexer/tasks/main.yml", "line": 30, "comment": "Outside the hunks."},
+            {"path": "roles/indexer/defaults/main.yml", "line": 3, "comment": "Not in the diff."},
+            {"comment": "About the change as a whole."},
+            {"path": "old/notes.txt", "line": 2, "side": "LEFT", "comment": "On a removed line."},
+            {"path": "roles/indexer/tasks/main.yml", "start_line": 13, "line": 15, "comment": "A range."},
+            {"path": "roles/indexer/tasks/main.yml", "start_line": 16, "line": 41, "comment": "A range across two hunks."},
+        )
+        rows = [line.split("\t") for line in self.success("check", path, "--diff", self.diff).stdout.splitlines()[:-1]]
+        self.assertEqual([row[1] for row in rows], ["inline", "summary", "summary", "summary", "inline", "inline", "summary"])
+        self.assertIn("roles/indexer/tasks/main.yml:30 is outside the diff's hunks on the RIGHT side", rows[1][2])
+        self.assertIn("roles/indexer/defaults/main.yml is not in the diff", rows[2][2])
+        self.assertEqual(rows[3][2], "no line given")
+        self.assertIn(":17 is outside", rows[6][2])
+        self.assertIn("3 inline, 4 in the summary", self.success("check", path, "--diff", self.diff).stdout)
+        self.rejected("check", path, "--diff", self.diff, "--strict", status=1)
+
+    # ------------------------------------------------------------ the two modes
+
+    def test_a_colleague_review_is_pending_and_reads_like_a_person(self):
+        path = self.findings(
+            {"path": "roles/indexer/tasks/main.yml", "line": 14, "severity": "blocking", "title": "Enabled", "id": "F9",
+             "comment": "This enables the unit whatever the state is.", "required": "Follow the state."},
+            {"path": "roles/indexer/defaults/main.yml", "line": 3, "comment": "Should this default to stopped?"},
+            notes=["Did not run it."])
+        facts = self.facts("payload", path, "--diff", self.diff, "--mode", "colleague", "--head", HEAD, "--out", str(self.tmp / "payload.json"))
+        self.assertEqual((facts["mode"], facts["state"], facts["inline"]), ("colleague", "pending (the user submits it)", "1"))
+        self.assertIn("F2: roles/indexer/defaults/main.yml is not in the diff", facts["moved"])
+        payload = json.loads((self.tmp / "payload.json").read_text(encoding="utf-8"))
+        self.assertNotIn("event", payload)                                         # no event: GitHub keeps it pending
+        self.assertEqual(payload["commit_id"], HEAD)
+        self.assertEqual(payload["comments"], [{"path": "roles/indexer/tasks/main.yml", "line": 14, "side": "RIGHT",
+                                                "body": "This enables the unit whatever the state is."}])
+        self.assertEqual(payload["body"], "Two things before this merges.\n\nAlso:\n\n- `roles/indexer/defaults/main.yml:3`: Should this default to stopped?")
+        self.assertNotIn("Did not run it", payload["body"])                        # that is for the user, in the conversation
+        self.rejected("payload", path, "--diff", self.diff, "--mode", "colleague", "--head", HEAD, "--event", "APPROVE",
+                      "--out", str(self.tmp / "no.json"), pattern=r"left pending for the user to submit")
+        self.assertFalse((self.tmp / "no.json").exists())
+
+    def test_a_gate_review_is_submitted_and_each_finding_can_be_closed(self):
+        path = self.findings(
+            {"path": "roles/indexer/tasks/main.yml", "start_line": 13, "line": 15, "severity": "blocking", "title": "Enabled while stopped",
+             "comment": "The unit is enabled whatever the state is.", "evidence": "Reproduced with the defaults.",
+             "required": "enabled follows the state.", "proof": "A run with state stopped leaves it disabled."},
+            {"comment": "No test covers the handler.", "severity": "nit"},
+            summary="One blocking finding.", notes=["The playbook was not run on a host."])
+        payload = self.payload(path, "--footer", "<!-- verdict: changes requested -->", mode="gate")
+        self.assertEqual(payload["event"], "COMMENT")                              # the default, and the one an author may use
+        comment = payload["comments"][0]
+        self.assertEqual((comment["start_line"], comment["line"], comment["start_side"], comment["side"]), (13, 15, "RIGHT", "RIGHT"))
+        self.assertEqual(comment["body"], "**F1 — Blocking: Enabled while stopped**\n\nThe unit is enabled whatever the state is.\n\n"
+                                          "- **Evidence:** Reproduced with the defaults.\n- **Required outcome:** enabled follows the state.\n"
+                                          "- **Proof:** A run with state stopped leaves it disabled.")
+        self.assertIn("### Findings outside the diff\n\n**F2 — Nit**\n\nNo test covers the handler.", payload["body"])
+        self.assertIn("### Not checked\n\n- The playbook was not run on a host.", payload["body"])
+        self.assertTrue(payload["body"].endswith("<!-- verdict: changes requested -->"))
+        self.assertEqual(self.payload(path, "--event", "REQUEST_CHANGES", mode="gate")["event"], "REQUEST_CHANGES")
+
+    def test_bad_findings_are_reported_without_a_traceback(self):
+        good = {"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}
+        cases = (
+            ("[]", r"must hold one JSON object"),
+            ("{not json", r"is not valid JSON"),
+            (json.dumps({"findings": "none"}), r"'findings' must be a list"),
+            (json.dumps({"verdict": "ok"}), r"unknown key 'verdict'"),
+            (json.dumps({"findings": [dict(good, comment=" ")]}), r"needs a non-empty 'comment'"),
+            (json.dumps({"findings": [dict(good, severity="huge")]}), r"'severity' must be one of"),
+            (json.dumps({"findings": [dict(good, side="MIDDLE")]}), r"'side' must be RIGHT"),
+            (json.dumps({"findings": [dict(good, line=0)]}), r"'line' must be a line number"),
+            (json.dumps({"findings": [{"line": 3, "comment": "x"}]}), r"has a line and no path"),
+            (json.dumps({"findings": [dict(good, start_line=20)]}), r"'start_line' needs a 'line' at or after it"),
+            (json.dumps({"findings": [dict(good, colour="red")]}), r"unknown key 'colour'"),
+            (json.dumps({"notes": [""]}), r"'notes' must be a list of non-empty strings"),
+            (json.dumps({"summary": "", "findings": []}), r"nothing to say"),
+        )
+        for text, pattern in cases:
+            with self.subTest(text=text[:40]):
+                self.rejected("payload", self.write("bad.json", text), "--diff", self.diff, "--mode", "colleague", "--head", HEAD,
+                              "--out", str(self.tmp / "bad-payload.json"), pattern=pattern)
+        self.rejected("payload", self.findings(good), "--diff", self.diff, "--mode", "colleague", "--head", "main",
+                      "--out", str(self.tmp / "x.json"), pattern=r"--head must be the pull request's head commit")
+        self.rejected("check", self.findings(good), "--diff", str(self.tmp / "missing.diff"), pattern=r"cannot read diff")
+
+    # ------------------------------------------------------------ talking to GitHub
+
+    def test_diff_fetches_the_change_and_says_what_it_is(self):
+        (self.bin / "diff.txt").write_text(DIFF, encoding="utf-8")
+        (self.bin / "facts.json").write_text(json.dumps({"head": HEAD, "base": "a" * 40, "author": "grace", "state": "open", "draft": False}), encoding="utf-8")
+        out = self.tmp / "fetched.diff"
+        facts = self.facts("diff", "--repo", "platform/infra", "--pr", "9", "--host", "git.example.com", "--out", str(out))
+        self.assertEqual((facts["head"], facts["author"], facts["draft"], facts["files"]), (HEAD, "grace", "false", "3"))
+        self.assertEqual(out.read_text(encoding="utf-8"), DIFF)
+        self.assertEqual({call["host"] for call in self.calls()}, {"git.example.com"})
+        self.rejected("diff", "--repo", "not a repo", "--pr", "9", "--out", str(out), pattern=r"--repo must look like owner/name")
+        (self.bin / "fail").write_text("", encoding="utf-8")
+        self.rejected("diff", "--repo", "platform/infra", "--pr", "9", "--out", str(out), pattern=r"gh api .* failed: gh: Not Found")
+
+    def test_post_leaves_a_colleague_review_pending(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "Enabled whatever the state is."}))
+        facts = self.facts("post", str(self.tmp / "payload.json"), "--repo", "platform/infra", "--pr", "9")
+        self.assertEqual((facts["state"], facts["review"], facts["inline"]), ("PENDING", "77", "1"))
+        self.assertIn("the user opens the pull request", facts["next"])
+        sent = [call for call in self.calls() if "POST" in call["args"]]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("repos/platform/infra/pulls/9/reviews", sent[0]["args"])
+        self.assertNotIn("event", json.loads(sent[0]["stdin"]))
+        self.assertIsNone(sent[0]["host"])
+
+    def test_post_will_not_submit_unless_told_to(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}), mode="gate")
+        payload = str(self.tmp / "payload.json")
+        self.rejected("post", payload, "--repo", "platform/infra", "--pr", "9", pattern=r"would be submitted as COMMENT\. Pass --submit")
+        self.assertEqual(self.calls(), [])                                         # it stopped before talking to GitHub
+        facts = self.facts("post", payload, "--repo", "platform/infra", "--pr", "9", "--submit")
+        self.assertEqual(facts["state"], "COMMENTED")
+        self.assertNotIn("next", facts)
+        self.rejected("post", self.write("odd.json", json.dumps({"commit_id": HEAD, "event": "MERGE"})), "--repo", "platform/infra", "--pr", "9",
+                      "--submit", pattern=r"unknown event 'MERGE'")
+        self.rejected("post", self.write("other.json", '{"hello": 1}'), "--repo", "platform/infra", "--pr", "9", pattern=r"is not a review payload")
+
+    def test_post_does_not_discard_a_pending_review_the_user_already_has(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}))
+        payload = str(self.tmp / "payload.json")
+        (self.bin / "reviews.json").write_text(json.dumps([{"id": 5, "user": "grace"}, {"id": 6, "user": "ada"}]), encoding="utf-8")
+        self.rejected("post", payload, "--repo", "platform/infra", "--pr", "9", pattern=r"ada already has a pending review on this pull request \(id 6\)")
+        self.assertFalse(any("POST" in call["args"] or "DELETE" in call["args"] for call in self.calls()))
+        self.success("post", payload, "--repo", "platform/infra", "--pr", "9", "--replace")
+        deleted = [call["args"] for call in self.calls() if "DELETE" in call["args"]]
+        self.assertEqual(len(deleted), 1)
+        self.assertIn("repos/platform/infra/pulls/9/reviews/6", deleted[0])        # theirs only, never another person's
+        self.assertEqual(len([call for call in self.calls() if "POST" in call["args"]]), 1)
+
+    def test_without_gh_the_network_commands_say_so_and_the_rest_still_work(self):
+        payload = self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"})
+        empty = self.tmp / "empty-bin"
+        empty.mkdir()
+        self.rejected("diff", "--repo", "platform/infra", "--pr", "9", "--out", str(self.tmp / "d"), path=str(empty), pattern=r"gh command line tool is not installed")
+        self.success("check", payload, "--diff", self.diff, path=str(empty))
+
+    # ------------------------------------------------------------ the profile and the published skill
+
+    def test_the_profile_is_found_and_created_only_on_request(self):
+        home = self.tmp / "reviews"
+        facts = self.facts("profile", "--home", str(home))
+        self.assertEqual((facts["profile"], facts["exists"]), (str(home / "profile.md"), "no"))
+        self.assertFalse(home.exists())
+        created = self.success("profile", "--home", str(home), "--init").stdout
+        self.assertIn("created", created)
+        self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+        (home / "profile.md").write_text("mine", encoding="utf-8")
+        self.assertIn("kept", self.success("profile", "--home", str(home), "--init").stdout)
+        self.assertEqual((home / "profile.md").read_text(encoding="utf-8"), "mine")
+
+    def test_the_documented_findings_example_is_accepted(self):
+        text = (SKILL / "references" / "findings-format.md").read_text(encoding="utf-8")
+        example = text.split("```json\n", 1)[1].split("```", 1)[0]
+        self.success("payload", self.write("example.json", example), "--diff", self.diff, "--mode", "colleague", "--head", HEAD,
+                     "--out", str(self.tmp / "example-payload.json"))
+
+    def test_no_private_or_personal_detail_in_the_published_skill(self):
+        allowed_hosts = ("example.com", "github.com/JonathanPorta", "open-design.ai", "cli.github.com")
+        for path in sorted(SKILL.rglob("*")):
+            if not path.is_file() or path.suffix == ".svg" or "__pycache__" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for host in set(__import__("re").findall(r"https?://([^\s/)\"'|>]+(?:/[A-Za-z]+)?)", text)):
+                self.assertTrue(any(ok in host for ok in allowed_hosts), f"{path.name} names {host}")
+
+
+if __name__ == "__main__":
+    unittest.main()

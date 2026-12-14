@@ -13,6 +13,7 @@ see how it is put together and write your own.
 |:-:|---|---|
 | <img src="skills/ai-scratch/assets/icon.svg" width="48" height="48" alt=""> | [**ai-scratch**](skills/ai-scratch/) | Gives agents one place for work that belongs to no project: review clones, generated files, and a Git worktree per task, managed by its `wt.sh` helper (`start`, `list`, `finish`, `check`). Cleans up only after you confirm. |
 | <img src="skills/recon/assets/icon.svg" width="48" height="48" alt=""> | [**recon**](skills/recon/) | Captures a public website as a research pack, from a one-page summary to a snapshot you can replay in Docker. |
+| <img src="skills/pr-review/assets/icon.svg" width="48" height="48" alt=""> | [**pr-review**](skills/pr-review/) | Reviews a pull request through GitHub's review tool, each comment on its line. Reviewing as you, it leaves the review pending for you to edit and submit. As an automated gate, it submits it. |
 | <img src="skills/tracker/assets/icon.svg" width="48" height="48" alt=""> | [**tracker**](skills/tracker/) | Keeps a project's status as one offline HTML mind map, rebuilt from evidence and delivered as a pull request. |
 | <img src="skills/project-workflow/assets/icon.svg" width="48" height="48" alt=""> | [**project-workflow**](skills/project-workflow/) | Runs a project as numbered assignments: what was asked, what was done, what an independent review found, and what carries forward. |
 | <img src="skills/inspect-opendesign/assets/icon.svg" width="48" height="48" alt=""> | [**inspect-opendesign**](skills/inspect-opendesign/) | Lets an agent outside Open Design list its projects and runs and fetch existing handoff and checkpoint archives. |
@@ -79,6 +80,7 @@ covers applying, refreshing and pinning a plugin in full.
 |---|---|---|---|
 | `ai-scratch` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
+| `pr-review` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Colleague mode verified with Claude Code |
 | `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | `project-workflow` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `inspect-opendesign` | API 0.25.0 source-checked; local HTTP fixtures tested | Format-compatible; live desktop use not yet verified | Format-compatible; not yet verified |
