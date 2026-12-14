@@ -81,7 +81,7 @@ covers applying, refreshing and pinning a plugin in full.
 | Skill | Open Design | OpenAI ChatGPT / Codex | Other Agent Skills harnesses |
 |---|---|---|---|
 | `ai-scratch` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
-| `oneoff` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
+| `oneoff` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
 | `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | `project-workflow` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
