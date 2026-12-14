@@ -10,3 +10,4 @@
 - Out Friday 01-09.
 - Found a bug on the way: refund emails go out twice when a retry succeeds. Filed [PAY-1219](https://jira.example.com/browse/PAY-1219).
 - Lasagna count this week: 2.
+- GTA 6 playthrough: 12%. No spoilers.

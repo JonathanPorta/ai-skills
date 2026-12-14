@@ -14,6 +14,7 @@ should know. Every pull request, ticket and wiki page is a named Markdown link.
 *Heads Up*
 - Out Friday 01-09.
 - Lasagna count this week: 2.
+- GTA 6 playthrough: 12%. No spoilers.
 ```
 
 No command is needed: ask in plain words ("need my Slack status") as often as you

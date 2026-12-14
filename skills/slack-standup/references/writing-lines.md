@@ -54,6 +54,7 @@ Keep the user's own words for the personal ones:
 - Out Friday 01-09.
 - Found a bug on the way: refund emails go out twice when a retry succeeds. Filed [PAY-1219](https://jira.example.com/browse/PAY-1219).
 - Lasagna count this week: 2.
+- GTA 6 playthrough: 12%. No spoilers.
 ```
 
 Do not add a joke the user did not make, and do not explain one they did.

@@ -52,7 +52,7 @@ Leave out a section that has nothing in it.
 | **Shipped** | Finished since the last status: merged, released, deployed, published, decided. Reviews the user gave. | When it landed |
 | **WIP'd** | Touched since the last status and not finished. | Its state now and what it needs next |
 | **Blocked** | Cannot move without someone or something else. | Who or what it waits on, and since when |
-| **Heads Up** | What the team should know that is not progress: time off, a side quest, a bug found, a ticket filed, a risk, and anything personal the user chose to share. | Nothing extra |
+| **Heads Up** | What the team should know that is not progress: time off, a side quest, a bug found, a ticket filed, a risk, and anything personal the user chose to share (cookies baked, lasagnas eaten, how the GTA 6 playthrough is going). | Nothing extra |
 
 - **Waiting on a review** is WIP'd while the request is fresh. Once it has waited
   longer than `stale_after_workdays` working days, it is Blocked: name who it waits
