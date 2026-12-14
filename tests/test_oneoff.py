@@ -111,7 +111,7 @@ class OneoffTests(unittest.TestCase):
         result = self.success("path", "--slug", "slack-deploy-window", "--epoch", "1767625200")
         self.assertEqual(result.stdout.strip(), str(scratch / "oneoff-slack-deploy-window-1767625200.txt"))
         self.assertTrue(scratch.is_dir())
-        self.assertEqual(list(scratch.iterdir()), [])          # the path is reserved for the writer, not written
+        self.assertEqual([entry.name for entry in scratch.iterdir()], [".oneoff-claims"])   # the name is reserved, the draft is not written
 
     def test_extension_is_used_and_a_taken_name_is_never_reused(self):
         scratch = self.tmp / "scratch"
@@ -124,6 +124,41 @@ class OneoffTests(unittest.TestCase):
         second.write_text("draft two", encoding="utf-8")
         self.assertEqual(Path(self.success(*args).stdout.strip()).name, "oneoff-pr-desc-1767625200-3.md")
         self.assertEqual(first.read_text(encoding="utf-8"), "draft one")
+
+    def test_a_name_handed_out_is_not_handed_out_again_before_it_is_written(self):
+        scratch = self.tmp / "scratch"
+        args = ("path", "--slug", "same-topic", "--root", str(scratch), "--epoch", "123")
+        first = Path(self.success(*args).stdout.strip())
+        second = Path(self.success(*args).stdout.strip())                 # nothing written yet
+        self.assertEqual((first.name, second.name), ("oneoff-same-topic-123.txt", "oneoff-same-topic-123-2.txt"))
+        first.write_text("first draft", encoding="utf-8")
+        second.write_text("second draft", encoding="utf-8")
+        self.assertEqual((first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")), ("first draft", "second draft"))
+        third = Path(self.success(*args).stdout.strip())
+        self.assertEqual(third.name, "oneoff-same-topic-123-3.txt")
+        self.assertEqual([entry.name for entry in (scratch / ".oneoff-claims").iterdir()], [third.name])   # written drafts guard themselves
+
+    def test_sessions_asking_at_the_same_moment_get_different_names(self):
+        scratch = self.tmp / "scratch"
+        environment = {key: value for key, value in os.environ.items() if key not in ("AI_SCRATCH_ROOT", "AI_SCRATCH_CONFIG_DIR")}
+        environment["HOME"] = str(self.home)
+        command = [sys.executable, str(SCRIPT), "path", "--slug", "race", "--root", str(scratch), "--epoch", "123"]
+        running = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment) for _ in range(12)]
+        names = []
+        for process in running:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, err)
+            names.append(out.strip())
+        self.assertEqual(len(set(names)), 12, names)
+
+    def test_a_claim_nobody_used_is_forgotten_after_a_day(self):
+        scratch = self.tmp / "scratch"
+        args = ("path", "--slug", "abandoned", "--root", str(scratch), "--epoch", "123")
+        first = Path(self.success(*args).stdout.strip())
+        marker_file = scratch / ".oneoff-claims" / first.name
+        old = marker_file.stat().st_mtime - 2 * 24 * 60 * 60
+        os.utime(marker_file, (old, old))
+        self.assertEqual(Path(self.success(*args).stdout.strip()), first)
 
     def test_slug_and_extension_cannot_escape_the_directory(self):
         scratch = str(self.tmp / "scratch")

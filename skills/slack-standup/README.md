@@ -61,7 +61,8 @@ so a status picks up work done in sessions the current one never saw.
   - `lint` checks a draft: section order, bullets, link form and link text; with `--theme` and `--plain`,
     that a themed draft kept every fact of its plain twin.
   - `copy-command` prints the one command that copies a draft to the clipboard. It never runs it.
-  - `save` files a posted status and clears the notes it used. `last` prints the latest.
+  - `save` files a posted status together with the notes it used (`--notes`), and leaves the other notes
+    waiting. `last` prints the latest.
 - `assets/`: icon, example settings, example profile, a complete example status, and the built-in theme pack.
 - `references/`: configuration, line-writing examples, emoji and themes, and the evaluation checklist.
 
@@ -79,6 +80,7 @@ rule (headings, order, empty sections, bullets, bare URLs, link text for pull
 requests, merge requests, issues and tickets, banned phrases, limits), renamed and
 extra sections, both link forms, emoji settings and their draw, the die (bonus,
 advantage, the two special faces, inspiration, surges, quiet days), every built-in
-theme, the plain-twin check, the Pig Latin transform, a history folder elsewhere,
+theme, the plain-twin check in both directions, the Pig Latin transform and the
+names it must not touch, a save that fails part-way leaving the earlier record intact, a history folder elsewhere,
 and that the shipped examples pass their own check.
 They verify form. Whether a status is true is judged against its sources.

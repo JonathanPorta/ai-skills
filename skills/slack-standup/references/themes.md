@@ -44,8 +44,12 @@ When the user says "give it a theme" or "roll for it":
    exact heading lines, a closing bullet, and the rules.
 4. Write the themed status to its own file. For a theme done by rule (Pig Latin),
    run `standup.py transform pig-latin PLAIN_FILE` instead of writing it by hand.
+   The transform leaves every capitalised word as written, the first word of a
+   sentence included, so it can never rename a person.
 5. `standup.py lint THEMED_FILE --theme ID --plain PLAIN_FILE` checks the headings
-   and that no link, number or `code` was lost or added.
+   and that no link, number or `code` was lost or added. Heading names and emoji
+   are dressing and may differ. One line may be added, at the end of a section
+   (the closing bullet); it may hold anything but a link.
 6. Hand over both: the themed draft and its copy command, then the plain twin's
    copy command.
 7. When it is posted: `standup.py save PLAIN_FILE --themed THEMED_FILE --theme ID --roll N`.
@@ -136,7 +140,7 @@ Add them under `themes.custom` in `config.json`:
 ```
 
 - `rolls` claims faces of the die; the theme that had them loses them. Leave it
-  out for a theme that is only used by name.
+  out, or set it to `null`, for a theme that is only used by name.
 - `headings` renames the four default sections, in order. It is ignored when you
   have a different number of sections.
 - A disabled theme leaves its faces empty; a roll that lands there takes the next

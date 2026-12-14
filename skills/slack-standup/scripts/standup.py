@@ -12,6 +12,7 @@ import argparse
 from collections import Counter
 import copy
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -274,6 +275,66 @@ def history_dir(home: Path, config: dict) -> Path:
     return Path(config["history"]).expanduser() if config["history"].strip() else home / "history"
 
 
+def private_dir(path: Path) -> None:
+    """Create a folder only its owner can open. A folder that is already there is left as its owner set it."""
+    if path.is_dir():
+        return
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)
+    except OSError as error:
+        raise Problem(f"cannot create {path}: {error.strerror}") from error
+
+
+def private_write(path: Path, text: str, append: bool = False) -> None:
+    """Write a file only its owner can read. Notes and statuses are the user's own business."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    with os.fdopen(os.open(path, flags, 0o600), "a" if append else "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def write_together(writes: dict[Path, str | None]) -> None:
+    """Write a set of files as one step: all of them, or none and the old ones exactly as they were. None removes a file."""
+    for path in writes:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise Problem(f"cannot save: {path} is in the way and is not a file")
+    staged: dict[Path, Path] = {}
+    kept: dict[Path, Path] = {}
+    touched: list[Path] = []
+    try:
+        for path, text in writes.items():
+            if text is not None:
+                staged[path] = path.with_name(f".{path.name}.new")
+                private_write(staged[path], text)
+        for path in writes:
+            if path.exists():
+                kept[path] = path.with_name(f".{path.name}.old")
+                shutil.copy2(path, kept[path])
+        for path, text in writes.items():                     # nothing real has changed until here
+            touched.append(path)
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                os.replace(staged.pop(path), path)
+    except OSError as error:
+        for path in touched:                                  # put back what was there, remove what was not
+            try:
+                if path in kept:
+                    os.replace(kept.pop(path), path)
+                elif path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+        raise Problem(f"not saved, and nothing was changed: {error.strerror} ({error.filename})") from error
+    finally:
+        for leftover in (*staged.values(), *kept.values()):
+            try:
+                if leftover.is_file():
+                    leftover.unlink()
+            except OSError:
+                pass
+
+
 def profile_path(home: Path, config: dict) -> Path:
     """Where the user's own instructions live: anywhere they chose, else profile.md in the status home."""
     return Path(config["profile"]).expanduser() if config["profile"].strip() else home / "profile.md"
@@ -414,7 +475,7 @@ def roll_table(config: dict) -> dict[int, dict]:
     table: dict[int, dict] = {}
     disabled = set(config["themes"]["disabled"])
     for theme in all_themes(config):
-        if "rolls" not in theme:
+        if not theme.get("rolls"):          # left out, or null: a theme used only by name
             continue
         for face in range(theme["rolls"][0], theme["rolls"][1] + 1):
             if theme["id"] in disabled:
@@ -481,13 +542,54 @@ def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
     return Counter(links), Counter(re.findall(r"\d+", shown)), Counter(re.findall(r"`[^`\n]+`", shown))
 
 
-def twin_problems(plain: str, themed: str, config: dict) -> list[str]:
-    """What a themed status lost or invented compared with its plain twin."""
-    before, after = facts_of(plain, config["link_style"]), facts_of(themed, config["link_style"])
+DRESSING = re.compile(r":(?=[a-z0-9_+\-]*[a-z])[a-z0-9_+\-]+:|[0-9#*]\ufe0f?\u20e3")   # emoji shortcodes and keycaps can hold a digit; a time such as 14:20:05 is not one
+
+
+def fact_sections(text: str) -> list[list[str]]:
+    """The lines of a status that can carry a fact, grouped under each heading in order.
+
+    A heading's own name and emoji are dressing; what an extra section's heading says after its colon is not.
+    """
+    sections: list[list[str]] = [[]]
+    for raw in text.splitlines():
+        line = DRESSING.sub("", raw.rstrip())
+        if not raw.strip():
+            continue
+        if raw.lstrip(" ").startswith("- ") or raw.startswith(" "):
+            sections[-1].append(line)
+        else:
+            tail = line.rsplit("*", 1)[-1] if "*" in line else line          # past the styled name, where ': text' would be
+            sections.append([tail[tail.find(":"):]] if ":" in tail else [])
+    return sections
+
+
+def twin_problems(plain: str, themed: str, config: dict, closing: int = 1) -> list[str]:
+    """What a themed status lost or invented compared with its plain twin.
+
+    A theme may add `closing` lines, each at the end of a section. Those are dressing and may say anything but a
+    link. Every other line has to carry the plain status's numbers and code, no fewer and no more.
+    """
+    style = config["link_style"]
+    before, after = facts_of(plain, style), facts_of(themed, style)
     problems = [f"the themed status lost the link {text} ({url})" for text, url in before[0] - after[0]]
     problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in after[0] - before[0]]
-    problems += [f"the themed status lost the number {number}" for number in before[1] - after[1]]
-    problems += [f"the themed status lost {code}" for code in before[2] - after[2]]
+    plain_sections, themed_sections = fact_sections(plain), fact_sections(themed)
+    if len(plain_sections) != len(themed_sections):
+        return problems + ["the themed status does not have the same sections as the plain one"]
+    kept: list[str] = []
+    added = 0
+    for plain_lines, themed_lines in zip(plain_sections, themed_sections):
+        kept += themed_lines[:len(plain_lines)]
+        added += max(0, len(themed_lines) - len(plain_lines))
+    if added > closing:
+        problems.append(f"the themed status has {added} more lines than the plain one; a theme may add {closing}, at the end of a section")
+        kept = [line for lines in themed_sections for line in lines]
+    was = facts_of("\n".join(line for lines in plain_sections for line in lines), style)
+    now = facts_of("\n".join(kept), style)
+    problems += [f"the themed status lost the number {number}" for number in was[1] - now[1]]
+    problems += [f"the themed status has a number the plain one does not: {number}" for number in now[1] - was[1]]
+    problems += [f"the themed status lost {code}" for code in was[2] - now[2]]
+    problems += [f"the themed status has code the plain one does not: {code}" for code in now[2] - was[2]]
     return problems
 
 
@@ -496,34 +598,31 @@ PIG_HEAD = re.compile(r"y?(?:qu|[^aeiouy])*")
 CHUNK = re.compile(r"([^A-Za-z0-9@#]*)(.*?)([^A-Za-z0-9]*)")
 
 
-def pig_chunk(chunk: str, sentence_start: bool) -> str:
-    """One whitespace-separated piece into Pig Latin, unless it is a name, an acronym or an identifier."""
+def pig_chunk(chunk: str) -> str:
+    """One whitespace-separated piece into Pig Latin, unless it could be a name, an acronym or an identifier.
+
+    A capitalised word is left alone wherever it stands. At the start of a sentence nothing tells a teammate's
+    name from an ordinary word, and a status must never rename a person, so the first word stays as written.
+    """
     lead, core, trail = CHUNK.fullmatch(chunk).groups()
-    if not re.fullmatch(r"[A-Za-z]+", core) or (core.isupper() and len(core) > 1) or (core[0].isupper() and not sentence_start):
+    if not re.fullmatch(r"[a-z]+", core):
         return chunk
-    lower = core.lower()
-    head = PIG_HEAD.match(lower).group(0)
-    if head == lower:
+    head = PIG_HEAD.match(core).group(0)
+    if head == core:
         return chunk
-    moved = lower + "way" if not head else lower[len(head):] + head + "ay"
-    return lead + (moved.capitalize() if core[0].isupper() else moved) + trail
+    return lead + (core + "way" if not head else core[len(head):] + head + "ay") + trail
 
 
 def pig_latin(text: str) -> str:
     """A bullet's text in Pig Latin. Links, code, emoji, numbers, identifiers, acronyms and names are left alone."""
     out: list[str] = []
-    start, position = True, 0
+    position = 0
     for match in list(PROTECTED.finditer(text)) + [None]:
         segment = text[position:match.start()] if match else text[position:]
-        for piece in re.split(r"(\s+)", segment):
-            if piece and not piece.isspace():
-                out.append(pig_chunk(piece, start))
-                start = piece.rstrip(")\"'").endswith((".", "!", "?", ":"))
-            else:
-                out.append(piece)
+        out += [piece if not piece or piece.isspace() else pig_chunk(piece) for piece in re.split(r"(\s+)", segment)]
         if match:
             out.append(match.group(0))
-            position, start = match.end(), False
+            position = match.end()
     return "".join(out)
 
 
@@ -573,8 +672,8 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     if natural == 20:
         state["inspiration"] += 1
     if args.reroll or natural == 20:
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        private_dir(home)
+        private_write(home / "state.json", json.dumps(state, indent=2) + "\n")
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
@@ -662,8 +761,8 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
         label = heading_label(line, config)[0] if line.strip() and not line.startswith(" ") else None
         if label:
             styled = template.format(label)
-            tail = line[line.find(styled) + len(styled):]
-            print(headings[label] + (tail[tail.find(":"):] if ":" in tail else ""))
+            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2)     # an extra section's ': text'
+            print(headings[label] + (said if said is not None else ""))
         else:
             print(line)
     return 0
@@ -924,24 +1023,43 @@ def command_note(args: argparse.Namespace, home: Path, config: dict) -> int:
     text = " ".join(" ".join(args.text).split())
     if not text:
         raise Problem("a note needs some text")
-    home.mkdir(parents=True, exist_ok=True)
-    with (home / "inbox.md").open("a", encoding="utf-8") as inbox:
-        inbox.write(f"- {now_utc(args).date().isoformat()} {text}\n")
-    print(f"noted for the next status ({count_notes(home)} waiting)")
+    private_dir(home)
+    private_write(home / "inbox.md", f"- {now_utc(args).date().isoformat()} {text}\n", append=True)
+    print(f"noted for the next status ({len(waiting_notes(home))} waiting)")
     return 0
 
 
-def count_notes(home: Path) -> int:
+def waiting_notes(home: Path) -> list[tuple[str, str]]:
+    """(id, line) for each note in the inbox. The id comes from the note's own text, so it holds as other notes come and go."""
     path = home / "inbox.md"
     if not path.exists():
-        return 0
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [(hashlib.sha256(line.encode("utf-8")).hexdigest()[:6], line) for line in lines]
+
+
+def notes_used(notes: list[tuple[str, str]], choice: str | None) -> set[str]:
+    """The ids of the notes a status used. Nothing is guessed: with notes waiting, the caller has to say."""
+    known = [note_id for note_id, _ in notes]
+    if choice is None:
+        if not notes:
+            return set()
+        raise Problem(f"{len(notes)} note(s) are waiting. Say which ones this status used: --notes all, --notes none, "
+                      f"or the ids the inbox command prints, for example --notes {known[0]}")
+    if choice == "all":
+        return set(known)
+    if choice == "none":
+        return set()
+    asked = [item.strip() for item in choice.split(",") if item.strip()]
+    unknown = [item for item in asked if item not in known]
+    if unknown or not asked:
+        raise Problem(f"no waiting note with id {', '.join(unknown) or '(none given)'}; waiting: {', '.join(known) or 'none'}")
+    return set(asked)
 
 
 def command_inbox(args: argparse.Namespace, home: Path, config: dict) -> int:
-    path = home / "inbox.md"
-    if path.exists():
-        sys.stdout.write(path.read_text(encoding="utf-8"))
+    for note_id, line in waiting_notes(home):
+        print(f"{note_id}\t{line}")
     return 0
 
 
@@ -989,42 +1107,46 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     except ValueError as error:
         raise Problem("--date must look like 2026-01-05") from error
     history = history_dir(home, config)
-    try:
-        history.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise Problem(f"cannot create {history}: {error.strerror}") from error
     target = history / f"{day}.md"
     if target.exists() and not args.replace:
         raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
-    target.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    notes = waiting_notes(home)
+    used = notes_used(notes, args.notes)
     themed_target = history / f"{day}.themed.md"
-    if themed_text is not None:
-        themed_target.write_text(themed_text if themed_text.endswith("\n") else themed_text + "\n", encoding="utf-8")
-    elif themed_target.exists():
-        themed_target.unlink()
     entry = {"date": day, "saved_at": stamp(now), "sections": section_counts(text, config),
              "theme": args.theme or None, "roll": args.roll}
     log = [past for past in read_log(history) if past["date"] != day] + [entry]
-    (history / "log.json").write_text(json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n", encoding="utf-8")
-    inbox = home / "inbox.md"
-    if inbox.exists() and inbox.read_text(encoding="utf-8").strip():
-        with (history / f"{day}.inbox.md").open("a", encoding="utf-8") as used:
-            used.write(inbox.read_text(encoding="utf-8"))
-        inbox.write_text("", encoding="utf-8")
+    ended = lambda body: body if body.endswith("\n") else body + "\n"
+    writes: dict[Path, str | None] = {
+        target: ended(text),
+        themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
+        history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
+    }
+    if used:
+        archive = history / f"{day}.inbox.md"
+        earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
+        writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
+        writes[home / "inbox.md"] = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
+    if history.parent == home:
+        private_dir(home)
+    private_dir(history)
+    write_together(writes)
     print(f"saved {target}")
     if themed_text is not None:
         print(f"saved {themed_target}")
+    if notes:
+        print(f"notes={len([1 for note_id, _ in notes if note_id in used])} used, {len([1 for note_id, _ in notes if note_id not in used])} still waiting")
     return 0
 
 
 def command_init(args: argparse.Namespace, home: Path, config: dict) -> int:
-    home.mkdir(parents=True, exist_ok=True)
+    private_dir(home)
     try:
-        home.chmod(0o700)
+        home.chmod(0o700)             # init is the one command that tightens a home that already exists
     except OSError:
         pass
     if not config["history"].strip():
-        (home / "history").mkdir(exist_ok=True)
+        private_dir(home / "history")
     for source, target in (("config.example.json", home / "config.json"),
                            ("profile.example.md", profile_path(home, config))):
         if target.exists():
@@ -1096,7 +1218,7 @@ def main() -> int:
     note = add("note", command_note, "Keep one note for the Heads Up section of the next status.")
     note.add_argument("text", nargs="+")
     note.add_argument("--now", help=argparse.SUPPRESS)
-    add("inbox", command_inbox, "Print the notes waiting for the next status.")
+    add("inbox", command_inbox, "Print the notes waiting for the next status, each with its id.")
     hints = add("hints", command_hints, "Print what the user can say next (themes, notes, filing), from their settings.")
     hints.add_argument("--theme", help="the theme of the draft just shown, if it has one")
     add("last", command_last, "Print the most recently saved status.")
@@ -1116,6 +1238,7 @@ def main() -> int:
     save.add_argument("--theme", help="the theme of the themed version")
     save.add_argument("--surge", help=argparse.SUPPRESS)
     save.add_argument("--roll", type=int, help="the number rolled, for the record")
+    save.add_argument("--notes", metavar="IDS", help="the waiting notes this status used: all, none, or ids from the inbox command, comma-separated")
     save.add_argument("--now", help=argparse.SUPPRESS)
 
     args = parser.parse_args()

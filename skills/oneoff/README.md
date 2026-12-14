@@ -32,7 +32,9 @@ they are, and are easy to sweep.
 
 - `scripts/oneoff.py`: local helper, Python 3.10 or newer, standard library only.
   - `root` prints the scratch directory and where that choice came from.
-  - `path --slug NAME --ext EXT` prints a new draft path, creating the directory if needed.
+  - `path --slug NAME --ext EXT` prints a new draft path, creating the directory if needed. The name is
+    reserved as it is printed (a marker in `.oneoff-claims/` inside the scratch directory), so two sessions
+    never get the same one.
   - `copy-command FILE` prints the command that copies a draft. It never runs it.
 - `assets/icon.svg`: the skill's icon.
 
@@ -40,6 +42,6 @@ they are, and are easy to sweep.
 
 Run `make check` from the repository root. The tests cover the order in which the
 scratch directory is chosen, reading the ai-scratch settings file, refusal of
-directories that are too broad, file naming and name collisions, slug and
+directories that are too broad, file naming, name collisions and names reserved before they are written, slug and
 extension checks, the copy command on a path with spaces, and that the clipboard
 tool is printed but never run.
