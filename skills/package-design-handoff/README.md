@@ -1,6 +1,4 @@
-# Package Design Handoff
-
-<img src="assets/icon.svg" width="72" height="72" alt="Package Design Handoff icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Package Design Handoff
 
 `package-design-handoff` turns an accepted Open Design or other design project
 into an immutable, versioned, implementation-ready delivery ZIP. It is the
