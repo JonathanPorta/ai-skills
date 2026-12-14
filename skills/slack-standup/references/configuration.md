@@ -10,8 +10,10 @@ Two local files shape a status. Neither belongs in a repository.
 ## Status home
 
 The home is `--home DIR`, else `$SLACK_STANDUP_HOME`, else `~/.slack-standup`.
-`standup.py init` creates it with mode 700 and copies in the two example files.
-It never overwrites a file that is already there.
+`standup.py init` creates it and copies in the two example files. Whichever
+command creates the home (`init`, `note` or `save`) makes it mode 700, and the
+files in it mode 600: notes and statuses are yours alone.
+`init` never overwrites a file that is already there.
 
 ```
 ~/.slack-standup/
@@ -23,7 +25,7 @@ It never overwrites a file that is already there.
     2026-01-05.md        each status as posted (the plain one, when it was themed)
     2026-01-05.themed.md the themed version, when there was one
     2026-01-05.inbox.md  the notes that status used
-    log.json             per status: when it was saved, items per section, theme and roll
+    log.json             per status: when it was saved, items per section, shipped and blocked, theme and roll
     achievements.json    achievements earned, each with its date
 ```
 

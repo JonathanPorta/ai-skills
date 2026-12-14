@@ -19,6 +19,8 @@ import sys
 import time
 
 DEFAULT_ROOT = "/tmp/ai-scratch"          # the same built-in default the ai-scratch skill uses
+CLAIMS = ".oneoff-claims"                 # names handed out and not yet written, inside the scratch directory
+CLAIM_SECONDS = 24 * 60 * 60
 CLIPBOARD_TOOLS = ("pbcopy", "wl-copy", "xclip -selection clipboard", "clip.exe", "clipcopy")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 EXTENSION = re.compile(r"[a-z0-9]{1,8}")
@@ -85,13 +87,42 @@ def command_path(args: argparse.Namespace) -> int:
     except OSError as error:
         raise Problem(f"cannot create {root}: {error.strerror}") from error
     stamp = args.epoch if args.epoch is not None else int(time.time())
-    target = root / f"oneoff-{args.slug}-{stamp}.{args.ext}"
-    count = 1
-    while target.exists():
-        count += 1
-        target = root / f"oneoff-{args.slug}-{stamp}-{count}.{args.ext}"
+    try:
+        forget_old_claims(root)
+        target = root / f"oneoff-{args.slug}-{stamp}.{args.ext}"
+        count = 1
+        while target.exists() or not claim(root, target.name):
+            count += 1
+            target = root / f"oneoff-{args.slug}-{stamp}-{count}.{args.ext}"
+    except OSError as error:
+        raise Problem(f"cannot reserve a draft name in {root}: {error.strerror}") from error
     print(target)
     return 0
+
+
+def claim(root: Path, name: str) -> bool:
+    """Reserve a draft name for this caller. Exclusive creation makes it atomic: of two callers, one wins."""
+    claims = root / CLAIMS
+    claims.mkdir(exist_ok=True)
+    try:
+        os.close(os.open(claims / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return False
+    return True
+
+
+def forget_old_claims(root: Path) -> None:
+    """Drop claims that no longer do anything: the draft exists (the file guards its own name) or it never came."""
+    claims = root / CLAIMS
+    if not claims.is_dir():
+        return
+    cutoff = time.time() - CLAIM_SECONDS
+    for marker in claims.iterdir():
+        try:
+            if (root / marker.name).exists() or marker.stat().st_mtime < cutoff:
+                marker.unlink()
+        except OSError:
+            continue                  # another session got there first
 
 
 def command_copy(args: argparse.Namespace) -> int:

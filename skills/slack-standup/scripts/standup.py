@@ -9,9 +9,11 @@ It never reads a remote system and never posts anything. Python 3.10+, standard 
 from __future__ import annotations
 
 import argparse
+import calendar
 from collections import Counter
 import copy
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -243,6 +245,8 @@ def check_when(when, where: str) -> None:
         raise Problem(f"{where}: 'when' must say when it is; see references/occasions.md")
     keys = set(when)
     if keys == {"month", "day"} and whole(when["month"], 1, 12) and whole(when["day"], 1, 31):
+        if when["day"] > calendar.monthrange(2024, when["month"])[1]:           # 2024 is a leap year: February 29 is a real day
+            raise Problem(f"{where}: {calendar.month_name[when['month']]} has no day {when['day']}")
         return
     if keys == {"date"}:
         iso_day(when["date"], f"{where}: 'date'")
@@ -387,6 +391,66 @@ def history_dir(home: Path, config: dict) -> Path:
     return Path(config["history"]).expanduser() if config["history"].strip() else home / "history"
 
 
+def private_dir(path: Path) -> None:
+    """Create a folder only its owner can open. A folder that is already there is left as its owner set it."""
+    if path.is_dir():
+        return
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)
+    except OSError as error:
+        raise Problem(f"cannot create {path}: {error.strerror}") from error
+
+
+def private_write(path: Path, text: str, append: bool = False) -> None:
+    """Write a file only its owner can read. Notes and statuses are the user's own business."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    with os.fdopen(os.open(path, flags, 0o600), "a" if append else "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def write_together(writes: dict[Path, str | None]) -> None:
+    """Write a set of files as one step: all of them, or none and the old ones exactly as they were. None removes a file."""
+    for path in writes:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise Problem(f"cannot save: {path} is in the way and is not a file")
+    staged: dict[Path, Path] = {}
+    kept: dict[Path, Path] = {}
+    touched: list[Path] = []
+    try:
+        for path, text in writes.items():
+            if text is not None:
+                staged[path] = path.with_name(f".{path.name}.new")
+                private_write(staged[path], text)
+        for path in writes:
+            if path.exists():
+                kept[path] = path.with_name(f".{path.name}.old")
+                shutil.copy2(path, kept[path])
+        for path, text in writes.items():                     # nothing real has changed until here
+            touched.append(path)
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                os.replace(staged.pop(path), path)
+    except OSError as error:
+        for path in touched:                                  # put back what was there, remove what was not
+            try:
+                if path in kept:
+                    os.replace(kept.pop(path), path)
+                elif path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+        raise Problem(f"not saved, and nothing was changed: {error.strerror} ({error.filename})") from error
+    finally:
+        for leftover in (*staged.values(), *kept.values()):
+            try:
+                if leftover.is_file():
+                    leftover.unlink()
+            except OSError:
+                pass
+
+
 def profile_path(home: Path, config: dict) -> Path:
     """Where the user's own instructions live: anywhere they chose, else profile.md in the status home."""
     return Path(config["profile"]).expanduser() if config["profile"].strip() else home / "profile.md"
@@ -527,7 +591,7 @@ def roll_table(config: dict) -> dict[int, dict]:
     table: dict[int, dict] = {}
     disabled = set(config["themes"]["disabled"])
     for theme in all_themes(config):
-        if "rolls" not in theme:
+        if not theme.get("rolls"):          # left out, or null: a theme used only by name
             continue
         for face in range(theme["rolls"][0], theme["rolls"][1] + 1):
             if theme["id"] in disabled:
@@ -636,25 +700,32 @@ def spans(when: dict, today: date) -> list[tuple[date, date]]:
 def occasion_now(occasion: dict, today: date) -> dict | None:
     """How an occasion stands today, or None when it is not on."""
     lead, after = occasion.get("lead_days", 0), occasion.get("after_days", 0)
-    for first, last in spans(occasion["when"], today):
-        if first - timedelta(days=lead) <= today <= last + timedelta(days=after):
-            until = (first - today).days
-            if until > 0:
-                phrase = "tomorrow" if until == 1 else f"in {until} days"
-            elif today > last:
-                gone = (today - last).days
-                phrase = "yesterday" if gone == 1 else f"{gone} days ago"
-            elif last > first:
-                phrase = f"day {(today - first).days + 1} of {(last - first).days + 1}"
-            else:
-                phrase = "today"
-            countdown = ""
-            if occasion.get("countdown") and until > 0:
-                countdown = f"{occasion['name']}: {until} day{'s' if until != 1 else ''} to go"
-            elif occasion.get("countdown") and first <= today <= last:
-                countdown = f"{occasion['name']} is today" if last == first else f"{occasion['name']}: {phrase}"
-            return {"first": first, "last": last, "until": max(until, 0), "phrase": phrase, "countdown": countdown}
-    return None
+    near = sorted((first, last) for first, last in spans(occasion["when"], today)
+                  if first - timedelta(days=lead) <= today <= last + timedelta(days=after))
+    # Two occurrences can both be near: one just over, the next coming up. The one that is on today wins,
+    # then the next to come (its countdown is what the reader wants), and only then the one that has passed.
+    chosen = ([span for span in near if span[0] <= today <= span[1]][:1]
+              or [span for span in near if span[0] > today][:1]
+              or near[-1:])
+    if not chosen:
+        return None
+    first, last = chosen[0]
+    until = (first - today).days
+    if until > 0:
+        phrase = "tomorrow" if until == 1 else f"in {until} days"
+    elif today > last:
+        gone = (today - last).days
+        phrase = "yesterday" if gone == 1 else f"{gone} days ago"
+    elif last > first:
+        phrase = f"day {(today - first).days + 1} of {(last - first).days + 1}"
+    else:
+        phrase = "today"
+    countdown = ""
+    if occasion.get("countdown") and until > 0:
+        countdown = f"{occasion['name']}: {until} day{'s' if until != 1 else ''} to go"
+    elif occasion.get("countdown") and first <= today <= last:
+        countdown = f"{occasion['name']} is today" if last == first else f"{occasion['name']}: {phrase}"
+    return {"first": first, "last": last, "until": max(until, 0), "phrase": phrase, "countdown": countdown}
 
 
 def active_occasions(config: dict, today: date) -> list[tuple[dict, dict]]:
@@ -717,8 +788,8 @@ def command_configure(args: argparse.Namespace, home: Path, config: dict) -> int
     before = read_settings(path)
     merged = merge_settings(before, fragment)
     config_from(merged, path)
-    home.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    private_dir(home)
+    private_write(path, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
     changed = sorted(key for key in set(before) | set(merged) if before.get(key) != merged.get(key))
     print(f"updated {path}: {', '.join(changed) if changed else 'nothing changed'}")
     return 0
@@ -766,13 +837,54 @@ def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
     return Counter(links), Counter(re.findall(r"\d+", shown)), Counter(re.findall(r"`[^`\n]+`", shown))
 
 
-def twin_problems(plain: str, themed: str, config: dict) -> list[str]:
-    """What a themed status lost or invented compared with its plain twin."""
-    before, after = facts_of(plain, config["link_style"]), facts_of(themed, config["link_style"])
+DRESSING = re.compile(r":(?=[a-z0-9_+\-]*[a-z])[a-z0-9_+\-]+:|[0-9#*]\ufe0f?\u20e3")   # emoji shortcodes and keycaps can hold a digit; a time such as 14:20:05 is not one
+
+
+def fact_sections(text: str) -> list[list[str]]:
+    """The lines of a status that can carry a fact, grouped under each heading in order.
+
+    A heading's own name and emoji are dressing; what an extra section's heading says after its colon is not.
+    """
+    sections: list[list[str]] = [[]]
+    for raw in text.splitlines():
+        line = DRESSING.sub("", raw.rstrip())
+        if not raw.strip():
+            continue
+        if raw.lstrip(" ").startswith("- ") or raw.startswith(" "):
+            sections[-1].append(line)
+        else:
+            tail = line.rsplit("*", 1)[-1] if "*" in line else line          # past the styled name, where ': text' would be
+            sections.append([tail[tail.find(":"):]] if ":" in tail else [])
+    return sections
+
+
+def twin_problems(plain: str, themed: str, config: dict, closing: int = 1) -> list[str]:
+    """What a themed status lost or invented compared with its plain twin.
+
+    A theme may add `closing` lines, each at the end of a section. Those are dressing and may say anything but a
+    link. Every other line has to carry the plain status's numbers and code, no fewer and no more.
+    """
+    style = config["link_style"]
+    before, after = facts_of(plain, style), facts_of(themed, style)
     problems = [f"the themed status lost the link {text} ({url})" for text, url in before[0] - after[0]]
     problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in after[0] - before[0]]
-    problems += [f"the themed status lost the number {number}" for number in before[1] - after[1]]
-    problems += [f"the themed status lost {code}" for code in before[2] - after[2]]
+    plain_sections, themed_sections = fact_sections(plain), fact_sections(themed)
+    if len(plain_sections) != len(themed_sections):
+        return problems + ["the themed status does not have the same sections as the plain one"]
+    kept: list[str] = []
+    added = 0
+    for plain_lines, themed_lines in zip(plain_sections, themed_sections):
+        kept += themed_lines[:len(plain_lines)]
+        added += max(0, len(themed_lines) - len(plain_lines))
+    if added > closing:
+        problems.append(f"the themed status has {added} more lines than the plain one; a theme may add {closing}, at the end of a section")
+        kept = [line for lines in themed_sections for line in lines]
+    was = facts_of("\n".join(line for lines in plain_sections for line in lines), style)
+    now = facts_of("\n".join(kept), style)
+    problems += [f"the themed status lost the number {number}" for number in was[1] - now[1]]
+    problems += [f"the themed status has a number the plain one does not: {number}" for number in now[1] - was[1]]
+    problems += [f"the themed status lost {code}" for code in was[2] - now[2]]
+    problems += [f"the themed status has code the plain one does not: {code}" for code in now[2] - was[2]]
     return problems
 
 
@@ -781,34 +893,31 @@ PIG_HEAD = re.compile(r"y?(?:qu|[^aeiouy])*")
 CHUNK = re.compile(r"([^A-Za-z0-9@#]*)(.*?)([^A-Za-z0-9]*)")
 
 
-def pig_chunk(chunk: str, sentence_start: bool) -> str:
-    """One whitespace-separated piece into Pig Latin, unless it is a name, an acronym or an identifier."""
+def pig_chunk(chunk: str) -> str:
+    """One whitespace-separated piece into Pig Latin, unless it could be a name, an acronym or an identifier.
+
+    A capitalised word is left alone wherever it stands. At the start of a sentence nothing tells a teammate's
+    name from an ordinary word, and a status must never rename a person, so the first word stays as written.
+    """
     lead, core, trail = CHUNK.fullmatch(chunk).groups()
-    if not re.fullmatch(r"[A-Za-z]+", core) or (core.isupper() and len(core) > 1) or (core[0].isupper() and not sentence_start):
+    if not re.fullmatch(r"[a-z]+", core):
         return chunk
-    lower = core.lower()
-    head = PIG_HEAD.match(lower).group(0)
-    if head == lower:
+    head = PIG_HEAD.match(core).group(0)
+    if head == core:
         return chunk
-    moved = lower + "way" if not head else lower[len(head):] + head + "ay"
-    return lead + (moved.capitalize() if core[0].isupper() else moved) + trail
+    return lead + (core + "way" if not head else core[len(head):] + head + "ay") + trail
 
 
 def pig_latin(text: str) -> str:
     """A bullet's text in Pig Latin. Links, code, emoji, numbers, identifiers, acronyms and names are left alone."""
     out: list[str] = []
-    start, position = True, 0
+    position = 0
     for match in list(PROTECTED.finditer(text)) + [None]:
         segment = text[position:match.start()] if match else text[position:]
-        for piece in re.split(r"(\s+)", segment):
-            if piece and not piece.isspace():
-                out.append(pig_chunk(piece, start))
-                start = piece.rstrip(")\"'").endswith((".", "!", "?", ":"))
-            else:
-                out.append(piece)
+        out += [piece if not piece or piece.isspace() else pig_chunk(piece) for piece in re.split(r"(\s+)", segment)]
         if match:
             out.append(match.group(0))
-            position, start = match.end(), False
+            position = match.end()
     return "".join(out)
 
 
@@ -838,8 +947,16 @@ def read_state(home: Path) -> dict:
 
 
 def write_state(home: Path, state: dict) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    (home / "state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    private_dir(home)
+    private_write(home / "state.json", json.dumps(state, indent=2) + "\n")
+
+
+def campaign_first_day(campaign: dict, config: dict) -> date:
+    """Day 1 of a campaign: the day it was started, or the next working day when that was a day off."""
+    start = date.fromisoformat(campaign["start"])
+    while start.isoweekday() not in config["workdays"]:
+        start += timedelta(days=1)
+    return start
 
 
 def campaign_now(state: dict, today: date, config: dict) -> dict | None:
@@ -847,11 +964,10 @@ def campaign_now(state: dict, today: date, config: dict) -> dict | None:
     campaign = state.get("campaign")
     if not campaign:
         return None
-    start = date.fromisoformat(campaign["start"])
+    start = campaign_first_day(campaign, config)
     if today < start:
         return None
-    day = (1 if start.isoweekday() in config["workdays"] else 0) + workdays_between(start, today, config["workdays"])
-    day = max(day, 1)
+    day = 1 + workdays_between(start, today, config["workdays"])
     if day > campaign["days"]:
         return None
     return {"theme": campaign["theme"], "day": day, "days": campaign["days"]}
@@ -875,6 +991,9 @@ def command_campaign(args: argparse.Namespace, home: Path, config: dict) -> int:
     current = campaign_now(state, today, config)
     if not current:
         print("campaign=none")
+        if state["campaign"] and today < campaign_first_day(state["campaign"], config):
+            print(f"starts={campaign_first_day(state['campaign'], config).isoformat()}")
+            print(f"theme={state['campaign']['theme']}")
         return 0
     theme = find_theme(config, current["theme"])
     print(f"campaign=day {current['day']} of {current['days']}")
@@ -911,6 +1030,8 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         print("quiet=yes")
         print(f"reason=the status mentions '{hushed[0]}'; no theme today unless the user insists (--force)")
         return 0
+    if args.pick is not None and not args.file:
+        raise Problem("--pick needs the plain draft as well, so a serious day stays plain: roll PLAIN_FILE --pick N")
     state = read_state(home)
     if args.pick is not None:
         poll = state.get("poll")
@@ -1053,8 +1174,8 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
         label = heading_label(line, config)[0] if line.strip() and not line.startswith(" ") else None
         if label:
             styled = template.format(label)
-            tail = line[line.find(styled) + len(styled):]
-            print(headings[label] + (tail[tail.find(":"):] if ":" in tail else ""))
+            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2)     # an extra section's ': text'
+            print(headings[label] + (said if said is not None else ""))
         else:
             print(line)
     return 0
@@ -1336,24 +1457,43 @@ def command_note(args: argparse.Namespace, home: Path, config: dict) -> int:
     text = " ".join(" ".join(args.text).split())
     if not text:
         raise Problem("a note needs some text")
-    home.mkdir(parents=True, exist_ok=True)
-    with (home / "inbox.md").open("a", encoding="utf-8") as inbox:
-        inbox.write(f"- {now_utc(args).date().isoformat()} {text}\n")
-    print(f"noted for the next status ({count_notes(home)} waiting)")
+    private_dir(home)
+    private_write(home / "inbox.md", f"- {now_utc(args).date().isoformat()} {text}\n", append=True)
+    print(f"noted for the next status ({len(waiting_notes(home))} waiting)")
     return 0
 
 
-def count_notes(home: Path) -> int:
+def waiting_notes(home: Path) -> list[tuple[str, str]]:
+    """(id, line) for each note in the inbox. The id comes from the note's own text, so it holds as other notes come and go."""
     path = home / "inbox.md"
     if not path.exists():
-        return 0
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [(hashlib.sha256(line.encode("utf-8")).hexdigest()[:6], line) for line in lines]
+
+
+def notes_used(notes: list[tuple[str, str]], choice: str | None) -> set[str]:
+    """The ids of the notes a status used. Nothing is guessed: with notes waiting, the caller has to say."""
+    known = [note_id for note_id, _ in notes]
+    if choice is None:
+        if not notes:
+            return set()
+        raise Problem(f"{len(notes)} note(s) are waiting. Say which ones this status used: --notes all, --notes none, "
+                      f"or the ids the inbox command prints, for example --notes {known[0]}")
+    if choice == "all":
+        return set(known)
+    if choice == "none":
+        return set()
+    asked = [item.strip() for item in choice.split(",") if item.strip()]
+    unknown = [item for item in asked if item not in known]
+    if unknown or not asked:
+        raise Problem(f"no waiting note with id {', '.join(unknown) or '(none given)'}; waiting: {', '.join(known) or 'none'}")
+    return set(asked)
 
 
 def command_inbox(args: argparse.Namespace, home: Path, config: dict) -> int:
-    path = home / "inbox.md"
-    if path.exists():
-        sys.stdout.write(path.read_text(encoding="utf-8"))
+    for note_id, line in waiting_notes(home):
+        print(f"{note_id}\t{line}")
     return 0
 
 
@@ -1366,14 +1506,34 @@ def run_lengths(flags: list[bool]) -> tuple[int, int]:
     return current, best
 
 
+def role_labels(config: dict) -> tuple[str, str]:
+    """The headings that count as shipped and as blocked: the ones the die uses."""
+    return (config["themes"]["bonus_section"] or config["sections"][0],
+            config["themes"]["advantage_section"] or (config["sections"][2] if len(config["sections"]) > 2 else ""))
+
+
+def roles_of(entry: dict, config: dict) -> tuple[int, int | None] | None:
+    """(shipped, blocked) for one saved status, or None when it cannot be known.
+
+    A status records both when it is saved, under the headings in force that day, so renaming a heading later
+    changes nothing. An older entry holds only counts by heading: those are read by today's headings when every
+    heading in it is still one of today's, and otherwise left out, never read as zero.
+    """
+    if isinstance(entry.get("shipped"), int):
+        return entry["shipped"], entry.get("blocked") if isinstance(entry.get("blocked"), int) else None
+    sections = entry.get("sections")
+    if not isinstance(sections, dict) or not set(sections) <= set(config["sections"] + config["extra_sections"]):
+        return None
+    shipped_label, blocked_label = role_labels(config)
+    return sections.get(shipped_label, 0), sections.get(blocked_label, 0) if blocked_label else None
+
+
 def measure(log: list[dict], config: dict, today: date) -> dict:
-    """Everything the streaks and achievements are worked out from. Statuses saved before counts were kept are unknown."""
+    """Everything the streaks and achievements are worked out from. A status whose counts cannot be known is left out of them."""
     entries = sorted(log, key=lambda entry: entry["date"])
-    shipped_label = config["themes"]["bonus_section"] or config["sections"][0]
-    blocked_label = config["themes"]["advantage_section"] or (config["sections"][2] if len(config["sections"]) > 2 else "")
-    counted = [entry for entry in entries if isinstance(entry.get("sections"), dict)]
-    shipping = run_lengths([entry["sections"].get(shipped_label, 0) >= 1 for entry in counted])
-    unblocked = run_lengths([entry["sections"].get(blocked_label, 0) == 0 for entry in counted]) if blocked_label else (0, 0)
+    known = [roles for roles in (roles_of(entry, config) for entry in entries) if roles is not None]
+    shipping = run_lengths([shipped >= 1 for shipped, _ in known])
+    unblocked = run_lengths([blocked == 0 for _, blocked in known if blocked is not None])
     days = sorted({date.fromisoformat(entry["date"]) for entry in entries if date.fromisoformat(entry["date"]).isoweekday() in config["workdays"]})
     joined = [index > 0 and previous_workday(day, config["workdays"]) == days[index - 1] for index, day in enumerate(days)]
     posting_now = posting_best = run = 0
@@ -1389,7 +1549,7 @@ def measure(log: list[dict], config: dict, today: date) -> dict:
         "posting_streak": posting_now, "posting_best": posting_best,
         "shipping_streak": shipping[0], "shipping_best": shipping[1],
         "unblocked_streak": unblocked[0], "unblocked_best": unblocked[1],
-        "shipped_in_one": max([entry["sections"].get(shipped_label, 0) for entry in counted] or [0]),
+        "shipped_in_one": max([shipped for shipped, _ in known] or [0]),
         "themed": sum(1 for entry in entries if entry.get("theme")),
         "festive": sum(1 for entry in entries if entry.get("occasion")),
         "rolls": sorted({entry["roll"] for entry in entries if isinstance(entry.get("roll"), int)}),
@@ -1434,7 +1594,7 @@ def newly_earned(history: Path, measures: dict, day: str) -> list[dict]:
             earned[achievement["id"]] = day
             fresh.append(achievement)
     if fresh:
-        (history / "achievements.json").write_text(json.dumps(earned, indent=2) + "\n", encoding="utf-8")
+        private_write(history / "achievements.json", json.dumps(earned, indent=2) + "\n")
     return fresh
 
 
@@ -1468,7 +1628,8 @@ def check_draft(text: str, config: dict, theme_id: str | None, surge: str | None
     occasion = find_occasion(config, occasion_id) if occasion_id else None
     errors, warnings = lint(text, themed_config(config, theme, surge, occasion))
     if plain is not None:
-        errors += [(0, problem) for problem in twin_problems(plain, text, config)]
+        closing = (1 if theme else 0) + (1 if occasion else 0)             # a theme's closing line, an occasion's countdown
+        errors += [(0, problem) for problem in twin_problems(plain, text, config, closing)]
     return errors, warnings
 
 
@@ -1506,31 +1667,38 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     except ValueError as error:
         raise Problem("--date must look like 2026-01-05") from error
     history = history_dir(home, config)
-    try:
-        history.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise Problem(f"cannot create {history}: {error.strerror}") from error
     target = history / f"{day}.md"
     if target.exists() and not args.replace:
         raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
-    target.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    notes = waiting_notes(home)
+    used = notes_used(notes, args.notes)
     themed_target = history / f"{day}.themed.md"
-    if themed_text is not None:
-        themed_target.write_text(themed_text if themed_text.endswith("\n") else themed_text + "\n", encoding="utf-8")
-    elif themed_target.exists():
-        themed_target.unlink()
-    entry = {"date": day, "saved_at": stamp(now), "sections": section_counts(text, config),
+    counts = section_counts(text, config)
+    shipped_label, blocked_label = role_labels(config)
+    entry = {"date": day, "saved_at": stamp(now), "sections": counts,
+             "shipped": counts.get(shipped_label, 0), "blocked": counts.get(blocked_label, 0) if blocked_label else None,
              "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
     log = [past for past in read_log(history) if past["date"] != day] + [entry]
-    (history / "log.json").write_text(json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n", encoding="utf-8")
-    inbox = home / "inbox.md"
-    if inbox.exists() and inbox.read_text(encoding="utf-8").strip():
-        with (history / f"{day}.inbox.md").open("a", encoding="utf-8") as used:
-            used.write(inbox.read_text(encoding="utf-8"))
-        inbox.write_text("", encoding="utf-8")
+    ended = lambda body: body if body.endswith("\n") else body + "\n"
+    writes: dict[Path, str | None] = {
+        target: ended(text),
+        themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
+        history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
+    }
+    if used:
+        archive = history / f"{day}.inbox.md"
+        earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
+        writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
+        writes[home / "inbox.md"] = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
+    if history.parent == home:
+        private_dir(home)
+    private_dir(history)
+    write_together(writes)
     print(f"saved {target}")
     if themed_text is not None:
         print(f"saved {themed_target}")
+    if notes:
+        print(f"notes={len([1 for note_id, _ in notes if note_id in used])} used, {len([1 for note_id, _ in notes if note_id not in used])} still waiting")
     if config["achievements"]["enabled"]:
         announce = config["achievements"]["announce"]
         for achievement in newly_earned(history, measure(read_log(history), config, now.date()), day):
@@ -1538,20 +1706,19 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
                 continue
             print(f"achievement={achievement['name']}: {achievement['line']}")
             if announce == "heads-up":
-                home.mkdir(parents=True, exist_ok=True)
-                with inbox.open("a", encoding="utf-8") as notes:
-                    notes.write(f"- {day} Achievement unlocked: {achievement['name']}. {achievement['line']}\n")
+                private_dir(home)
+                private_write(home / "inbox.md", f"- {day} Achievement unlocked: {achievement['name']}. {achievement['line']}\n", append=True)
     return 0
 
 
 def command_init(args: argparse.Namespace, home: Path, config: dict) -> int:
-    home.mkdir(parents=True, exist_ok=True)
+    private_dir(home)
     try:
-        home.chmod(0o700)
+        home.chmod(0o700)             # init is the one command that tightens a home that already exists
     except OSError:
         pass
     if not config["history"].strip():
-        (home / "history").mkdir(exist_ok=True)
+        private_dir(home / "history")
     for source, target in (("config.example.json", home / "config.json"),
                            ("profile.example.md", profile_path(home, config))):
         if target.exists():
@@ -1638,7 +1805,7 @@ def main() -> int:
     note = add("note", command_note, "Keep one note for the Heads Up section of the next status.")
     note.add_argument("text", nargs="+")
     note.add_argument("--now", help=argparse.SUPPRESS)
-    add("inbox", command_inbox, "Print the notes waiting for the next status.")
+    add("inbox", command_inbox, "Print the notes waiting for the next status, each with its id.")
     hints = add("hints", command_hints, "Print what the user can say next (themes, notes, filing), from their settings.")
     hints.add_argument("--theme", help="the theme of the draft just shown, if it has one")
     hints.add_argument("--now", help=argparse.SUPPRESS)
@@ -1668,6 +1835,7 @@ def main() -> int:
     save.add_argument("--occasion", help="the occasion of a festive version")
     save.add_argument("--surge", help=argparse.SUPPRESS)
     save.add_argument("--roll", type=int, help="the number rolled, for the record")
+    save.add_argument("--notes", metavar="IDS", help="the waiting notes this status used: all, none, or ids from the inbox command, comma-separated")
     save.add_argument("--now", help=argparse.SUPPRESS)
 
     args = parser.parse_args()

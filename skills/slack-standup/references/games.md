@@ -17,8 +17,9 @@ One theme for a run of working days, so the status tells a small story across a
 week instead of a new voice every day.
 
 - **Start:** `standup.py campaign start THEME [--days N]`. It starts today and
-  lasts `N` working days (2 to 20, 5 unless told otherwise). Starting on a day
-  off makes the next working day the first.
+  lasts `N` working days (2 to 20, 5 unless told otherwise). Started on a day
+  off, it waits: the command prints `campaign=none` and `starts=` with the next
+  working day, which is day 1. A status written before then is not part of it.
 - **While it is on,** `window` prints `campaign=day 2 of 5 (pirate)`. Starting
   the campaign was the user asking ahead: write the themed twin each day without
   being asked again. Still run `standup.py roll PLAIN_FILE` first; it answers
@@ -51,9 +52,12 @@ The team chooses the next theme with a reaction.
 
    Add the `line=` text as the last bullet under Heads Up in today's status. The
    user asked for it, so it is theirs.
-2. Next time, the user says which number won ("the team picked 2"):
-   `standup.py roll --pick 2` names that theme and closes the poll. From there it
-   is an ordinary themed status with its plain twin.
+2. Next time, the user says which number won ("the team picked 2"). Write and
+   check the plain status first, then `standup.py roll PLAIN_FILE --pick 2` names
+   that theme and closes the poll. From there it is an ordinary themed status
+   with its plain twin. The draft is required: on a status that mentions an
+   incident or an outage the command answers `quiet=yes`, picks nothing and
+   leaves the poll open for the next status.
 
 A poll stays open until one option is picked or a new poll replaces it. Count the
 reactions yourself only when this session has a tool that reads the thread and
@@ -72,7 +76,9 @@ the user asked you to; otherwise the user tells you.
 | `themed`, `festive` | Statuses filed with a theme, and with an occasion |
 
 The sections counted follow `themes.bonus_section` and `themes.advantage_section`
-when those are set, the same as the die.
+when those are set, the same as the die. Each status records what it shipped and
+what blocked it when it is saved, so renaming a heading later does not change a
+streak already counted.
 
 Streaks are for fun and they never steer the status:
 
