@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import calendar
 from collections import Counter
+import contextlib
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -23,6 +24,12 @@ import secrets
 import shlex
 import shutil
 import sys
+import tempfile
+
+try:
+    import fcntl
+except ImportError:                 # not a POSIX system
+    fcntl = None
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 DEFAULTS = {
@@ -400,8 +407,22 @@ def private_write(path: Path, text: str, append: bool = False) -> None:
         handle.write(text)
 
 
+def scratch_beside(path: Path, text: str | None = None) -> Path:
+    """A new file next to `path` that only this run knows about: random name, created exclusively, owner-only.
+
+    Given text, it holds that text; given none, it holds a copy of `path` as it is now.
+    """
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    with os.fdopen(handle, "wb") as scratch:
+        scratch.write(text.encode("utf-8") if text is not None else path.read_bytes())
+    return Path(name)
+
+
 def write_together(writes: dict[Path, str | None]) -> None:
-    """Write a set of files as one step: all of them, or none and the old ones exactly as they were. None removes a file."""
+    """Write a set of files as one step: all of them, or none and the old ones exactly as they were. None removes a file.
+
+    Every scratch file gets a random name of its own, so nothing already in the folder is touched, whatever it is called.
+    """
     for path in writes:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise Problem(f"cannot save: {path} is in the way and is not a file")
@@ -411,18 +432,17 @@ def write_together(writes: dict[Path, str | None]) -> None:
     try:
         for path, text in writes.items():
             if text is not None:
-                staged[path] = path.with_name(f".{path.name}.new")
-                private_write(staged[path], text)
+                staged[path] = scratch_beside(path, text)
         for path in writes:
             if path.exists():
-                kept[path] = path.with_name(f".{path.name}.old")
-                shutil.copy2(path, kept[path])
+                kept[path] = scratch_beside(path)
         for path, text in writes.items():                     # nothing real has changed until here
             touched.append(path)
             if text is None:
                 path.unlink(missing_ok=True)
             else:
-                os.replace(staged.pop(path), path)
+                os.replace(staged[path], path)
+                del staged[path]
     except OSError as error:
         for path in touched:                                  # put back what was there, remove what was not
             try:
@@ -434,12 +454,25 @@ def write_together(writes: dict[Path, str | None]) -> None:
                 pass
         raise Problem(f"not saved, and nothing was changed: {error.strerror} ({error.filename})") from error
     finally:
-        for leftover in (*staged.values(), *kept.values()):
+        for leftover in (*staged.values(), *kept.values()):   # only the scratch files this run created
             try:
-                if leftover.is_file():
-                    leftover.unlink()
+                leftover.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+@contextlib.contextmanager
+def one_save_at_a_time(history: Path):
+    """Hold the history folder while a status is saved, so two saves cannot each rewrite the log from the same reading."""
+    if fcntl is None:                                         # no advisory locks on this platform
+        yield
+        return
+    handle = os.open(history, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)                                      # closing releases the lock
 
 
 def profile_path(home: Path, config: dict) -> Path:
@@ -612,7 +645,7 @@ def themed_config(config: dict, theme: dict | None = None, surge: str | None = N
                                        for label, choices in config["emoji"]["sections"].items()}
     pool: list[str] = []
     if surge == "ducks":
-        pool = [":duck:"]
+        pool = [":duck:"] if config["themes"]["emoji"] else []       # ducks are emoji: the opt-out covers them too
     else:
         if theme and config["themes"]["emoji"]:
             pool += list(theme.get("emoji") or [])
@@ -760,8 +793,8 @@ def merge_settings(base: dict, fragment: dict) -> dict:
     for key, value in fragment.items():
         if value is None:
             merged.pop(key, None)
-        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = merge_settings(merged[key], value)
+        elif isinstance(value, dict):
+            merged[key] = merge_settings(merged[key] if isinstance(merged.get(key), dict) else {}, value)
         else:
             merged[key] = value
     return merged
@@ -831,51 +864,81 @@ def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
 DRESSING = re.compile(r":(?=[a-z0-9_+\-]*[a-z])[a-z0-9_+\-]+:|[0-9#*]\ufe0f?\u20e3")   # emoji shortcodes and keycaps can hold a digit; a time such as 14:20:05 is not one
 
 
-def fact_sections(text: str) -> list[list[str]]:
-    """The lines of a status that can carry a fact, grouped under each heading in order.
+def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]:
+    """(which section, its lines) for each heading of a status, in order.
 
-    A heading's own name and emoji are dressing; what an extra section's heading says after its colon is not.
+    "Which" is the heading's place among the configured sections, main ones first and then the extra ones. A theme
+    renames headings without moving them, so a plain status and its themed twin agree on it. The first line of each
+    is what the heading itself says after its colon (an extra section's ': text'), or nothing. A heading's name and
+    emoji are dressing and are left out.
     """
-    sections: list[list[str]] = [[]]
+    labels = config["sections"] + config["extra_sections"]
+    template = HEADING_STYLES[config["heading_style"]]
+    sections: list[tuple[int | None, list[str]]] = []
     for raw in text.splitlines():
-        line = DRESSING.sub("", raw.rstrip())
-        if not raw.strip():
+        line = raw.rstrip()
+        if not line.strip():
             continue
-        if raw.lstrip(" ").startswith("- ") or raw.startswith(" "):
-            sections[-1].append(line)
-        else:
-            tail = line.rsplit("*", 1)[-1] if "*" in line else line          # past the styled name, where ': text' would be
-            sections.append([tail[tail.find(":"):]] if ":" in tail else [])
+        if line.lstrip(" ").startswith("- ") or line.startswith(" "):
+            if sections:
+                sections[-1][1].append(DRESSING.sub("", line))
+            continue
+        label = heading_label(line, config)[0]
+        said = ""
+        if label is not None:
+            styled = template.format(label)
+            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2) or ""
+        sections.append((labels.index(label) if label is not None else None, [DRESSING.sub("", said)]))
     return sections
 
 
-def twin_problems(plain: str, themed: str, config: dict, closing: int = 1) -> list[str]:
-    """What a themed status lost or invented compared with its plain twin.
+def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict | None = None, closing: int = 1) -> list[str]:
+    """What a themed status lost, moved or invented compared with its plain twin.
 
-    A theme may add `closing` lines, each at the end of a section. Those are dressing and may say anything but a
-    link. Every other line has to carry the plain status's numbers and code, no fewer and no more.
+    Every item stays in its own section, with its numbers and code, no fewer and no more. An extra section stays
+    exactly as written. A theme may add `closing` lines, each at the end of a main section; they are dressing and
+    may say anything but a link. The last main section may be opened just to hold one.
     """
     style = config["link_style"]
     before, after = facts_of(plain, style), facts_of(themed, style)
     problems = [f"the themed status lost the link {text} ({url})" for text, url in before[0] - after[0]]
     problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in after[0] - before[0]]
-    plain_sections, themed_sections = fact_sections(plain), fact_sections(themed)
-    if len(plain_sections) != len(themed_sections):
-        return problems + ["the themed status does not have the same sections as the plain one"]
-    kept: list[str] = []
+    labels = config["sections"] + config["extra_sections"]
+    mains = len(config["sections"])
+    plain_sections = fact_sections(plain, config)
+    themed_sections = fact_sections(themed, themed_settings or config)
+    if any(which is None for which, _ in plain_sections + themed_sections):
+        return problems + ["a heading is not one of the sections, so the two statuses cannot be compared"]
+    theirs = dict(themed_sections)
+    if len(theirs) != len(themed_sections) or [w for w, _ in themed_sections] != sorted(theirs):
+        return problems + ["the themed status repeats a section or has its sections out of order"]
     added = 0
-    for plain_lines, themed_lines in zip(plain_sections, themed_sections):
-        kept += themed_lines[:len(plain_lines)]
-        added += max(0, len(themed_lines) - len(plain_lines))
+    for which, lines in themed_sections:
+        if which not in dict(plain_sections):
+            if which == mains - 1:
+                added += len(lines) - 1                       # a section opened only for the closing line
+            else:
+                problems.append(f"the themed status has a section the plain one does not: {labels[which]}")
+    for which, lines in plain_sections:
+        name = labels[which]
+        if which not in theirs:
+            problems.append(f"the themed status is missing the section {name}, or its items were moved under another heading")
+            continue
+        kept, extra = theirs[which][:len(lines)], theirs[which][len(lines):]
+        if len(kept) < len(lines):
+            problems.append(f"the themed status has {len(lines) - len(kept)} fewer line(s) under {name} than the plain one")
+        if which >= mains:
+            if [" ".join(line.split()) for line in theirs[which]] != [" ".join(line.split()) for line in lines]:
+                problems.append(f"{name} is an extra section and must stay exactly as the plain status has it")
+            continue
+        added += len(extra)
+        was, now = facts_of("\n".join(lines), style), facts_of("\n".join(kept), style)
+        problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
+        problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
+        problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
+        problems += [f"the themed status has code the plain one does not, under {name}: {code}" for code in now[2] - was[2]]
     if added > closing:
         problems.append(f"the themed status has {added} more lines than the plain one; a theme may add {closing}, at the end of a section")
-        kept = [line for lines in themed_sections for line in lines]
-    was = facts_of("\n".join(line for lines in plain_sections for line in lines), style)
-    now = facts_of("\n".join(kept), style)
-    problems += [f"the themed status lost the number {number}" for number in was[1] - now[1]]
-    problems += [f"the themed status has a number the plain one does not: {number}" for number in now[1] - was[1]]
-    problems += [f"the themed status lost {code}" for code in was[2] - now[2]]
-    problems += [f"the themed status has code the plain one does not: {code}" for code in now[2] - was[2]]
     return problems
 
 
@@ -1038,14 +1101,16 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
     seed = args.seed or now_utc(args).date().isoformat()
     headings = dict(themed_headings(config, theme, None, seed))
     template = HEADING_STYLES[config["heading_style"]]
+    plain_section = False                                     # an extra section stays exactly as written
     for raw in text.splitlines():
         line = raw.rstrip()
         body = line.lstrip(" ")
         if body.startswith("- "):
-            print(line[:len(line) - len(body)] + "- " + pig_latin(body[2:]))
+            print(line if plain_section else line[:len(line) - len(body)] + "- " + pig_latin(body[2:]))
             continue
         label = heading_label(line, config)[0] if line.strip() and not line.startswith(" ") else None
         if label:
+            plain_section = label in config["extra_sections"]
             styled = template.format(label)
             said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2)     # an extra section's ': text'
             print(headings[label] + (said if said is not None else ""))
@@ -1364,10 +1429,11 @@ def check_draft(text: str, config: dict, theme_id: str | None, surge: str | None
         return lint(text, config)
     theme = find_theme(config, theme_id) if theme_id else None
     occasion = find_occasion(config, occasion_id) if occasion_id else None
-    errors, warnings = lint(text, themed_config(config, theme, surge, occasion))
+    themed_settings = themed_config(config, theme, surge, occasion)
+    errors, warnings = lint(text, themed_settings)
     if plain is not None:
         closing = (1 if theme else 0) + (1 if occasion else 0)             # a theme's closing line, an occasion's countdown
-        errors += [(0, problem) for problem in twin_problems(plain, text, config, closing)]
+        errors += [(0, problem) for problem in twin_problems(plain, text, config, themed_settings, closing)]
     return errors, warnings
 
 
@@ -1404,31 +1470,32 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
         date.fromisoformat(day)
     except ValueError as error:
         raise Problem("--date must look like 2026-01-05") from error
-    history = history_dir(home, config)
-    target = history / f"{day}.md"
-    if target.exists() and not args.replace:
-        raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
     notes = waiting_notes(home)
-    used = notes_used(notes, args.notes)
-    themed_target = history / f"{day}.themed.md"
-    entry = {"date": day, "saved_at": stamp(now), "sections": section_counts(text, config),
-             "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
-    log = [past for past in read_log(history) if past["date"] != day] + [entry]
-    ended = lambda body: body if body.endswith("\n") else body + "\n"
-    writes: dict[Path, str | None] = {
-        target: ended(text),
-        themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
-        history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
-    }
-    if used:
-        archive = history / f"{day}.inbox.md"
-        earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
-        writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
-        writes[home / "inbox.md"] = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
+    used = notes_used(notes, args.notes)                        # refused here, nothing has been created yet
+    history = history_dir(home, config)
     if history.parent == home:
         private_dir(home)
     private_dir(history)
-    write_together(writes)
+    with one_save_at_a_time(history):
+        target = history / f"{day}.md"
+        if target.exists() and not args.replace:
+            raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
+        themed_target = history / f"{day}.themed.md"
+        entry = {"date": day, "saved_at": stamp(now), "sections": section_counts(text, config),
+                 "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
+        log = [past for past in read_log(history) if past["date"] != day] + [entry]
+        ended = lambda body: body if body.endswith("\n") else body + "\n"
+        writes: dict[Path, str | None] = {
+            target: ended(text),
+            themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
+            history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
+        }
+        if used:
+            archive = history / f"{day}.inbox.md"
+            earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
+            writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
+            writes[home / "inbox.md"] = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
+        write_together(writes)
     print(f"saved {target}")
     if themed_text is not None:
         print(f"saved {themed_target}")
@@ -1496,7 +1563,7 @@ def main() -> int:
     headings.add_argument("--reroll", action="store_true", help="draw again with a new random seed")
     headings.add_argument("--theme", help="print the headings of this theme instead")
     headings.add_argument("--occasion", help="add this occasion's emoji to the headings")
-    headings.add_argument("--surge", help=argparse.SUPPRESS)
+    headings.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     headings.add_argument("--now", help=argparse.SUPPRESS)
     roll = add("roll", command_roll, "Roll a twenty-sided die for a theme. Give the plain draft so its contents can modify the roll.")
     roll.add_argument("file", nargs="?", help="the plain status draft")
@@ -1506,7 +1573,7 @@ def main() -> int:
     theme = add("theme", command_theme, "Print the brief for one theme, or list the themes and their rolls.")
     theme.add_argument("id", nargs="?")
     theme.add_argument("--intensity", choices=INTENSITIES)
-    theme.add_argument("--surge")
+    theme.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     theme.add_argument("--seed", help=argparse.SUPPRESS)
     theme.add_argument("--now", help=argparse.SUPPRESS)
     transform = add("transform", command_transform, "Rewrite a plain status mechanically for a theme that is done by rule.")
@@ -1534,7 +1601,7 @@ def main() -> int:
     check.add_argument("--strict", action="store_true", help="treat warnings as errors")
     check.add_argument("--theme", help="check against this theme's headings and emoji")
     check.add_argument("--occasion", help="allow this occasion's emoji on the headings")
-    check.add_argument("--surge", help=argparse.SUPPRESS)
+    check.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     check.add_argument("--plain", help="the plain twin of a themed draft; the themed one must carry the same links, numbers and code")
     clip = add("copy-command", command_copy, "Print the command that copies a draft to the clipboard. It does not run it.")
     clip.add_argument("file")
@@ -1545,7 +1612,7 @@ def main() -> int:
     save.add_argument("--themed", help="the themed version that was posted; the first file is then its plain twin")
     save.add_argument("--theme", help="the theme of the themed version")
     save.add_argument("--occasion", help="the occasion of a festive version")
-    save.add_argument("--surge", help=argparse.SUPPRESS)
+    save.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     save.add_argument("--roll", type=int, help="the number rolled, for the record")
     save.add_argument("--notes", metavar="IDS", help="the waiting notes this status used: all, none, or ids from the inbox command, comma-separated")
     save.add_argument("--now", help=argparse.SUPPRESS)

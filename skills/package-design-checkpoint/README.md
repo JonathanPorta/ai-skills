@@ -1,6 +1,4 @@
-# Package Design Checkpoint
-
-<img src="assets/icon.svg" width="72" height="72" alt="Package Design Checkpoint icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Package Design Checkpoint
 
 `package-design-checkpoint` freezes the current design state for review,
 comparison, or later resumption. It preserves mockups, prototypes, alternate
