@@ -1,6 +1,4 @@
-# Oneoff
-
-<img src="assets/icon.svg" width="72" height="72" alt="Oneoff icon">
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Oneoff
 
 Draft something you will paste yourself (a Slack message, an email, a pull request
 description, a ticket body), have it written to a file in one known place, and get
