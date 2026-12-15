@@ -93,7 +93,8 @@ elif "-X" in args and "POST" in args:
 elif any(a.endswith("/reviews") for a in args):
     print(answer("reviews.json", "[]"))
 elif any("diff" in a for a in args):
-    sys.stdout.write(answer("diff.txt", ""))
+    path = os.path.join(here, "diff.txt")
+    sys.stdout.buffer.write(open(path, "rb").read() if os.path.exists(path) else b"")
 else:
     print(answer("facts.json", "{}"))
 '''
@@ -364,6 +365,39 @@ class ReviewTests(unittest.TestCase):
         found = self.findings({"path": "café notes.txt", "line": 3, "comment": "x"}, {"path": "café notes.txt", "line": 4, "comment": "y"})
         rows = [line.split("\t")[1] for line in self.success("check", found, "--diff", path).stdout.splitlines()[:-1]]
         self.assertEqual(rows, ["inline", "summary"])
+
+    def carriage_return_diff(self, embedded=True, ending="\n"):
+        first = "+first\r+still first" if embedded else "+first"
+        header = ["diff --git a/a.txt b/a.txt", "index 1111111..2222222 100644", "--- a/a.txt", "+++ b/a.txt", "@@ -0,0 +1,2 @@"]
+        return "".join(record + "\n" for record in header) + "".join(record + ending for record in (first, "+second"))
+
+    def assert_only_two_lines(self, diff):
+        self.assertEqual(self.success("lines", diff).stdout.splitlines()[0], "a.txt\tRIGHT\t1-2")
+        found = self.findings({"path": "a.txt", "line": 2, "comment": "x"}, {"path": "a.txt", "line": 3, "comment": "y"})
+        rows = [line.split("\t")[1] for line in self.success("check", found, "--diff", diff).stdout.splitlines()[:-1]]
+        self.assertEqual(rows, ["inline", "summary"])
+        out = self.tmp / "cr-payload.json"
+        self.success("payload", found, "--diff", diff, "--mode", "colleague", *TARGET, "--head", HEAD, "--out", str(out))
+        review = json.loads(out.read_text(encoding="utf-8"))["review"]
+        self.assertEqual([(c["path"], c["line"]) for c in review["comments"]], [("a.txt", 2)])
+
+    def test_a_carriage_return_inside_a_diff_line_does_not_add_a_line(self):
+        raw = self.carriage_return_diff().encode("utf-8")
+        for name, data in (("lf", raw.replace(b"\r", b"")), ("cr", raw)):                # the LF-only control indexes 1-2 too
+            path = self.tmp / f"{name}.diff"
+            path.write_bytes(data)
+            self.assert_only_two_lines(str(path))
+        self.assertIn(b"\r", (self.tmp / "cr.diff").read_bytes())
+
+    def test_diff_saves_exactly_what_gh_sent_and_the_saved_file_indexes_the_same_lines(self):
+        (self.bin / "facts.json").write_text(json.dumps({"head": HEAD, "base": "a" * 40, "author": "grace", "state": "open", "draft": False}), encoding="utf-8")
+        for name, embedded, ending in (("cr", True, "\n"), ("crlf", False, "\r\n")):         # a CRLF file: Git's own lines end \n, the file's lines \r\n
+            raw = self.carriage_return_diff(embedded, ending).encode("utf-8")
+            (self.bin / "diff.txt").write_bytes(raw)
+            out = self.tmp / f"{name}-fetched.diff"
+            self.assertEqual(self.facts("diff", *TARGET, "--out", str(out))["files"], "1")
+            self.assertEqual(out.read_bytes(), raw)
+            self.assert_only_two_lines(str(out))
 
     def test_without_gh_the_network_commands_say_so_and_the_rest_still_work(self):
         payload = self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"})

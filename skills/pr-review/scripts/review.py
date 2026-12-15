@@ -119,8 +119,9 @@ def unquote_path(name: str) -> str:
 
 
 def read_text(path: str, what: str) -> str:
+    # Bytes, not read_text(): universal newlines would turn a carriage return inside a diff line into a record break.
     try:
-        return Path(path).read_text(encoding="utf-8")
+        return Path(path).read_bytes().decode("utf-8")
     except OSError as error:
         raise Problem(f"cannot read {what} {path}: {error.strerror}") from error
     except UnicodeDecodeError as error:
@@ -245,12 +246,14 @@ def run_gh(arguments: list[str], host: str | None, stdin: str | None = None) -> 
     if host:
         environment["GH_HOST"] = host
     # gh is given our text or nothing at all: it must never wait on whatever this process has for standard input
-    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
-    result = subprocess.run(["gh", *arguments], capture_output=True, text=True, env=environment, **feed)
+    feed = {"input": stdin.encode("utf-8")} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    # Bytes in and out: text=True would translate newlines, and a carriage return inside a diff line is content.
+    result = subprocess.run(["gh", *arguments], capture_output=True, env=environment, **feed)
+    stdout, stderr = result.stdout.decode("utf-8", errors="replace"), result.stderr.decode("utf-8", errors="replace")
     if result.returncode != 0:
-        message = (result.stderr or result.stdout).strip().splitlines()
+        message = (stderr or stdout).strip().splitlines()
         raise Problem(f"gh {' '.join(arguments[:3])} failed: {message[-1] if message else 'no output'}")
-    return result.stdout
+    return stdout
 
 
 def json_pages(text: str) -> list:
@@ -297,7 +300,8 @@ def command_diff(args: argparse.Namespace) -> int:
     if facts["head"] != before:
         raise Problem(f"{args.repo}#{args.pr} changed while it was being fetched ({before[:12]} became {facts['head'][:12]}). Run diff again")
     out = Path(args.out)
-    out.write_text(diff, encoding="utf-8")
+    with out.open("w", encoding="utf-8", newline="") as handle:      # newline="": write the diff exactly as gh sent it
+        handle.write(diff)
     lines = commentable_lines(diff)
     print(f"diff={out}")
     for key in ("head", "base", "author", "state", "draft"):
