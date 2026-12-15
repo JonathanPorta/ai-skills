@@ -355,6 +355,14 @@ class StandupTests(unittest.TestCase):
         started = self.tmp / "started"
         run_with_open_umask(started, "init")
         self.assertEqual((mode(started), mode(started / "history")), (0o700, 0o700))
+        outside = self.tmp / "notes"                                        # a profile kept outside the home, in a folder others can enter
+        outside.mkdir(mode=0o755)
+        outside.chmod(0o755)
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "config.json").write_text(json.dumps({"profile": str(outside / "Status.md")}), encoding="utf-8")
+        run_with_open_umask(elsewhere, "init")
+        self.assertEqual((mode(outside / "Status.md"), mode(outside)), (0o600, 0o755))
         theirs = self.tmp / "theirs"
         theirs.mkdir(mode=0o755)
         theirs.chmod(0o755)
@@ -661,6 +669,27 @@ class StandupTests(unittest.TestCase):
         two = self.draft(f"{lines['Shipped']}\n- Fixed 3 bugs.\n{lines['Heads Up']}\n- Fair winds.\n- And 2 more.\n", "two.md")
         self.rejected("lint", two, "--theme", "pirate", "--plain", shipped_only, pattern=r"has 2 more lines than the plain one", status=1)
 
+    def test_two_items_may_not_trade_facts_and_code_is_never_dressing(self):
+        plain = self.draft("*Shipped*\n- Fixed 3 bugs.\n- Fixed 7 tests.\n- Used `:foo:` as the key.\n", "plain.md")
+        lines = self.themed("telegram")
+        same = f"{lines['Shipped']}\n- Fixed 3 bugs.\n- Fixed 7 tests.\n- Used `:foo:` as the key.\n"
+        self.success("lint", self.draft(same, "same.md"), "--theme", "telegram", "--plain", plain)
+        traded = self.draft(same.replace("Fixed 3 bugs", "Fixed 7 bugs").replace("Fixed 7 tests", "Fixed 3 tests"), "traded.md")
+        result = self.rejected("lint", traded, "--theme", "telegram", "--plain", plain, status=1)
+        self.assertIn("lost the number 3 under Shipped", result.stdout)
+        self.assertIn("has a number the plain one does not, under Shipped: 7", result.stdout)
+        recoded = self.draft(same.replace("`:foo:`", "`:bar:`"), "recoded.md")
+        result = self.rejected("lint", recoded, "--theme", "telegram", "--plain", plain, status=1)
+        self.assertIn("lost `:foo:` under Shipped", result.stdout)
+
+    def test_a_theme_heading_that_names_an_extra_section_is_not_used(self):
+        self.configure(extra_sections=["Developer Notes"])                      # also the patch-notes name for Heads Up
+        lines = self.themed("patch-notes")
+        self.assertEqual([line.split("*")[1] for line in lines.values()][:4], ["Shipped", "WIP'd", "Blocked", "Heads Up"])
+        plain_text = "*Shipped*\n- Fixed it.\n*Developer Notes*: Build is green.\n- Same as yesterday.\n"
+        themed = f"{lines['Shipped']}\n- Fixed it.\n*Developer Notes*: Build is green.\n- Same as yesterday.\n"
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "patch-notes", "--plain", self.draft(plain_text, "plain.md"))
+
     def test_a_rolled_surge_goes_through_the_whole_procedure(self):
         plain = self.draft(GOOD, "plain.md")
         brief = self.success("theme", "pirate", "--surge", "ducks", "--seed", "fixed").stdout
@@ -675,6 +704,14 @@ class StandupTests(unittest.TestCase):
         self.success("save", plain, "--themed", themed, "--theme", "pirate", "--surge", "ducks", "--now", "2026-01-05T22:00:00Z")
         for name in ("references/themes.md", "SKILL.md"):
             self.assertIn("--surge SURGE", (SKILL / name).read_text(encoding="utf-8"), name)
+        # the theme done by rule carries the surge too
+        pig = self.success("transform", "pig-latin", plain, "--surge", "ducks", "--seed", "fixed").stdout
+        self.assertTrue(pig.splitlines()[0].startswith(":duck: "), pig.splitlines()[0])
+        pig_file = self.draft(pig, "pig-ducks.md")
+        self.success("lint", pig_file, "--theme", "pig-latin", "--surge", "ducks", "--plain", plain)
+        self.success("save", plain, "--themed", pig_file, "--theme", "pig-latin", "--surge", "ducks", "--replace", "--now", "2026-01-05T23:00:00Z")
+        without = self.draft(self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout, "pig.md")
+        self.success("lint", without, "--theme", "pig-latin", "--plain", plain)
 
     def test_pig_latin_is_done_by_rule_and_leaves_facts_alone(self):
         text = (f"*Shipped*\n- [PAY-1203]({TICKET}) (Done): Reviewed the quick retry for Grace in `billing-api` "
