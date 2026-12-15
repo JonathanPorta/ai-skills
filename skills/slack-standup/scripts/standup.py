@@ -586,6 +586,11 @@ def undressed(text: str) -> str:
     return "".join(part if index % 2 else DRESSING.sub("", part) for index, part in enumerate(CODE_SPAN.split(text)))
 
 
+def squeezed(line: str) -> str:
+    """The line with runs of whitespace made one, except inside a code span, where every space counts."""
+    return "".join(part if index % 2 else re.sub(r"\s+", " ", part) for index, part in enumerate(CODE_SPAN.split(line))).strip()
+
+
 def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]:
     """(which section, its lines) for each heading of a status, in order.
 
@@ -654,7 +659,7 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
         if len(kept) < len(lines):
             problems.append(f"the themed status has {len(lines) - len(kept)} fewer line(s) under {name} than the plain one")
         if which >= mains:
-            if [" ".join(line.split()) for line in theirs[which]] != [" ".join(line.split()) for line in lines]:
+            if [squeezed(line) for line in theirs[which]] != [squeezed(line) for line in lines]:
                 problems.append(f"{name} is an extra section and must stay exactly as the plain status has it")
             continue
         added += len(extra)

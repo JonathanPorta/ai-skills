@@ -729,6 +729,21 @@ class StandupTests(unittest.TestCase):
         themed = f"{lines['Shipped']}\n- Fixed it.\n*Developer Notes*: Build is green.\n- Same as yesterday.\n"
         self.success("lint", self.draft(themed, "themed.md"), "--theme", "patch-notes", "--plain", self.draft(plain_text, "plain.md"))
 
+    def test_an_extra_sections_code_keeps_its_spacing(self):
+        self.configure(extra_sections=["Build Health"])
+        plain_text = "*Shipped*\n- Fixed it.\n*Build Health*: Use `echo \"a  b\"`\n- Same as yesterday.\n"
+        plain = self.draft(plain_text, "plain.md")
+        lines = self.themed("telegram")
+        themed = f"{lines['Shipped']}\n- Fixed it.\n*Build Health*: Use `echo \"a  b\"`\n- Same as yesterday.\n"
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "telegram", "--plain", plain)
+        spaced = self.draft(themed.replace("*Build Health*: Use", "*Build Health*:   Use"), "spaced.md")
+        self.success("lint", spaced, "--theme", "telegram", "--plain", plain)             # spacing outside code is still free
+        squeezed = self.draft(themed.replace("a  b", "a b"), "squeezed.md")
+        pattern = r"Build Health is an extra section and must stay exactly"
+        self.rejected("lint", squeezed, "--theme", "telegram", "--plain", plain, pattern=pattern, status=1)
+        self.rejected("save", plain, "--themed", squeezed, "--theme", "telegram", pattern=pattern, status=1)
+        self.assertFalse((self.home / "history").exists())
+
     def test_a_rolled_surge_goes_through_the_whole_procedure(self):
         plain = self.draft(GOOD, "plain.md")
         brief = self.success("theme", "pirate", "--surge", "ducks", "--seed", "fixed").stdout
