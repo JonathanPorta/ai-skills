@@ -1063,6 +1063,8 @@ def read_state(home: Path) -> dict:
             poll = loaded.get("poll")
             if isinstance(poll, dict) and isinstance(poll.get("options"), list) and all(isinstance(item, str) for item in poll["options"]):
                 state["poll"] = {"date": str(poll.get("date", "")), "options": poll["options"]}
+                if isinstance(poll.get("id"), str):                                 # polls opened before ids existed have none
+                    state["poll"]["id"] = poll["id"]
     return state
 
 
@@ -1141,7 +1143,7 @@ def command_poll(args: argparse.Namespace, home: Path, config: dict) -> int:
         raise Problem("not enough themes switched on to offer a choice")
     today = now_utc(args).date()
     picked = random.Random(args.seed or today.isoformat()).sample(enabled, args.options)
-    change_state(home, lambda fresh: fresh.update(poll={"date": today.isoformat(), "options": [theme["id"] for theme in picked]}))
+    change_state(home, lambda fresh: fresh.update(poll={"id": secrets.token_hex(8), "date": today.isoformat(), "options": [theme["id"] for theme in picked]}))
     choices = "  ".join(f"{NUMBER_EMOJI[index]} {theme['name']}" for index, theme in enumerate(picked))
     print(f"options={','.join(theme['id'] for theme in picked)}")
     print(f"line=Pick the theme of my next status with a reaction: {choices}")
@@ -1168,6 +1170,8 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
             raise Problem(f"--pick must be between 1 and {len(poll['options'])}")
         theme = find_theme(config, poll["options"][args.pick - 1])
         def take(fresh: dict) -> None:                      # checked and cleared in the same hold that reads it
+            # A poll has an id, so a replacement with the same date and options still differs. An old poll with no
+            # id is compared whole (the best evidence there is); any poll opened since has one, so replacing it is seen.
             if fresh["poll"] != poll:
                 raise Problem("that poll was replaced or already picked; nothing was picked, and the poll command starts a new one")
             fresh.update(poll=None)

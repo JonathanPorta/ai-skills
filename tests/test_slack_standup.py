@@ -1672,6 +1672,72 @@ class StandupTests(unittest.TestCase):
         self.assertEqual(sum("theme=" in text for _, text in results), 1)
         self.assertIsNone(json.loads((self.home / "state.json").read_text(encoding="utf-8"))["poll"])
 
+    def state_file(self):
+        return json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+
+    def test_every_poll_opened_has_its_own_id_even_with_the_same_options(self):
+        args = ("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        first = self.facts(*args)["options"], self.state_file()["poll"]
+        second = self.facts(*args)["options"], self.state_file()["poll"]
+        self.assertEqual((first[0], first[1]["date"], first[1]["options"]), (second[0], second[1]["date"], second[1]["options"]))
+        self.assertTrue(first[1]["id"] and second[1]["id"])
+        self.assertNotEqual(first[1]["id"], second[1]["id"])
+
+    def test_a_pick_never_clears_a_same_day_replacement_with_the_same_options(self):
+        def replace():                                  # what a second default poll today writes: same date and options, new id
+            state = self.state_file()
+            state["poll"]["id"] = "replacement"
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (result,) = self.picks_while_held(1, replace)
+        self.assertEqual(result[0], 2, result)
+        self.assertRegex(result[1], r"replaced or already picked")
+        self.assertEqual(self.state_file()["poll"]["id"], "replacement")
+        self.success("roll", self.draft(GOOD), "--pick", "2")                       # the new poll can still be picked
+
+    def test_an_unchanged_poll_is_picked_and_closed(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "1")["picked"], "1")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_the_poll_id_survives_other_state_changes(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        before = self.state_file()["poll"]
+        self.success("roll", self.draft(GOOD), "--seed", "s2")                      # a natural 20 banks inspiration
+        self.success("campaign", "start", "pirate", "--now", "2026-01-07T12:00:00Z")
+        state = self.state_file()
+        self.assertEqual((state["poll"], state["inspiration"]), (before, 1))
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "1")["picked"], "1")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_a_poll_from_before_ids_can_be_picked_and_is_closed(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"inspiration": 0, "campaign": None, "poll": {"date": "2026-01-07", "options": ["noir", "pirate", "weather"]}}), encoding="utf-8")
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "2")["theme"], "pirate")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_a_pick_of_a_poll_from_before_ids_never_clears_its_replacement(self):
+        import fcntl
+        import time
+        old = {"date": "2026-01-07", "options": ["noir", "pirate", "weather"]}
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"inspiration": 0, "campaign": None, "poll": old}), encoding="utf-8")
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            process = subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), "roll", self.draft(GOOD), "--pick", "2"],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+            time.sleep(1.0)
+            state = self.state_file()
+            state["poll"] = {**old, "id": "replacement"}                            # a new poll, even with the same options
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        finally:
+            os.close(handle)
+        out, err = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 2, out + err)
+        self.assertRegex(out + err, r"replaced or already picked")
+        self.assertEqual(self.state_file()["poll"], {**old, "id": "replacement"})
+
     def test_a_finished_pick_does_not_take_a_later_poll_with_it(self):
         self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
         self.success("roll", self.draft(GOOD), "--pick", "1")

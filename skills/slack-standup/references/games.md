@@ -62,7 +62,9 @@ The team chooses the next theme with a reaction.
 A poll stays open until one option is picked or a new poll replaces it. Count the
 reactions yourself only when this session has a tool that reads the thread and
 the user asked you to; otherwise the user tells you. A pick is refused, and
-changes nothing, if the poll it read was replaced or picked in the meantime.
+changes nothing, if the poll it read was replaced or picked in the meantime,
+even when the new poll has the same options. Each poll gets its own id in
+`state.json`.
 
 ## Streaks
 
