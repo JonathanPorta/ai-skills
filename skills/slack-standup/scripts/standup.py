@@ -608,9 +608,10 @@ def load_pack() -> dict:
 
 
 def all_themes(config: dict) -> list[dict]:
-    """Built-in themes, then the user's. A custom theme with a built-in id replaces it."""
+    """Built-in themes, then the user's. A custom theme with a built-in id replaces it, and so comes after the other built-ins."""
     themes = {theme["id"]: theme for theme in load_pack()["themes"]}
     for custom in config["themes"]["custom"]:
+        themes.pop(custom["id"], None)
         themes[custom["id"]] = custom
     return list(themes.values())
 
@@ -932,8 +933,9 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
     """
     style = config["link_style"]
     before, after = facts_of(plain, style), facts_of(themed, style)
-    problems = [f"the themed status lost the link {text} ({url})" for text, url in before[0] - after[0]]
-    problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in after[0] - before[0]]
+    lost, gained = before[0] - after[0], after[0] - before[0]
+    problems = [f"the themed status lost the link {text} ({url})" for text, url in lost]
+    problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in gained]
     labels = config["sections"] + config["extra_sections"]
     mains = len(config["sections"])
     plain_sections = fact_sections(plain, config)
@@ -969,6 +971,8 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
         added += len(extra)
         for plain_line, themed_line in zip(lines, kept):     # line by line, in order: two items may not trade facts
             was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
+            problems += [f"the themed status lost the link {text} ({url}) under {name}" for text, url in was[0] - now[0] - lost]   # moved, not gone
+            problems += [f"the themed status has a link the plain one does not, under {name}: {text} ({url})" for text, url in now[0] - was[0] - gained]
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
@@ -1024,6 +1028,12 @@ def read_state(home: Path) -> dict:
     return state
 
 
+def write_state(home: Path, state: dict) -> None:
+    """Replace state.json in one step, so a reader sees the old file or the new one and never a half-written one."""
+    private_dir(home)
+    write_together({home / "state.json": json.dumps(state, indent=2) + "\n"})
+
+
 def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     """Roll a twenty-sided die for a theme. The die is rolled here, so nobody gets to choose the number."""
     themes = config["themes"]
@@ -1057,8 +1067,7 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     if natural == 20:
         state["inspiration"] += 1
     if args.reroll or natural == 20:
-        private_dir(home)
-        private_write(home / "state.json", json.dumps(state, indent=2) + "\n")
+        write_state(home, state)
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
@@ -1130,9 +1139,14 @@ def command_theme(args: argparse.Namespace, home: Path, config: dict) -> int:
 
 def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int:
     """Rewrite a plain status mechanically. Headings become the theme's, bullets are transformed, facts are untouched."""
-    theme = next((item for item in all_themes(config) if item.get("transform") == args.name), None)
-    if theme is None:
-        raise Problem(f"no theme uses the transform '{args.name}'")
+    if args.theme:
+        theme = find_theme(config, args.theme)
+        if theme.get("transform") != args.name:
+            raise Problem(f"the theme '{args.theme}' does not use the transform '{args.name}'")
+    else:
+        theme = next((item for item in all_themes(config) if item.get("transform") == args.name), None)
+        if theme is None:
+            raise Problem(f"no theme uses the transform '{args.name}'")
     text = read_draft(Path(args.file))
     seed = args.seed or now_utc(args).date().isoformat()
     headings = dict(themed_headings(config, theme, args.surge, seed))
@@ -1615,6 +1629,7 @@ def main() -> int:
     transform = add("transform", command_transform, "Rewrite a plain status mechanically for a theme that is done by rule.")
     transform.add_argument("name", choices=TRANSFORMS)
     transform.add_argument("file")
+    transform.add_argument("--theme", help="the theme whose headings and emoji to use, for a custom theme with this transform")
     transform.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     transform.add_argument("--seed", help=argparse.SUPPRESS)
     transform.add_argument("--now", help=argparse.SUPPRESS)

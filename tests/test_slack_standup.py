@@ -8,12 +8,14 @@ the shipped examples drifting from the rules they illustrate.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import unittest
 
 try:
@@ -618,6 +620,46 @@ class StandupTests(unittest.TestCase):
         check(["space-opera\toff the die", "ghost\t5\t", "noir\toff the die"], {"4": "ghost", "5": "ghost", "6": "nature"},
               disabled=["space-opera"], custom=[custom("space-opera", 4, 5), custom("ghost", 5, 5)])
 
+    def test_a_custom_theme_with_a_built_in_id_claims_its_faces_after_every_built_in(self):
+        mine = {"id": "pirate", "name": "My pirate", "voice": "Arr.", "rolls": [4, 5], "headings": ["A", "B", "C", "D"]}
+        self.configure(themes={"custom": [mine]})
+        listing = self.success("theme").stdout
+        self.assertIn("pirate\t4-5\tMy pirate", listing)
+        self.assertIn("noir\toff the die", listing)                  # a later built-in does not take the faces back
+        path = self.draft(GOOD)
+        for seed in ("s37", "s17"):                                  # faces 4 and 5
+            self.assertEqual(self.facts("roll", path, "--seed", seed)["theme"], "pirate")
+        self.assertNotIn("pirate\t2-3", listing)                     # and the replaced theme's own faces went with it
+
+    def test_state_is_replaced_in_one_step_so_a_reader_never_sees_it_empty(self):
+        spec = importlib.util.spec_from_file_location("standup_under_test", SCRIPT)
+        standup = importlib.util.module_from_spec(spec)
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True        # no __pycache__ inside the published skill
+        self.addCleanup(setattr, sys, "dont_write_bytecode", keep)
+        spec.loader.exec_module(standup)
+        path = self.home / "state.json"
+        standup.write_state(self.home, {"inspiration": 1})
+        first = path.stat().st_ino
+        standup.write_state(self.home, {"inspiration": 2})
+        self.assertNotEqual(path.stat().st_ino, first)               # a new file moved into place, not the old one truncated
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(entry.name for entry in self.home.iterdir()), ["state.json"])
+        seen, stop = [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                seen.append(path.read_text(encoding="utf-8"))
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        for count in range(300):
+            standup.write_state(self.home, {"inspiration": count})
+        stop.set()
+        reader.join()
+        self.assertTrue(seen)
+        for text in seen:
+            json.loads(text)
+
     def test_theme_emoji_can_be_switched_off_and_odd_section_counts_keep_their_names(self):
         self.configure(themes={"emoji": False})
         self.assertEqual(self.themed("pirate")["Shipped"], "*Plunder Aboard*")
@@ -766,6 +808,20 @@ class StandupTests(unittest.TestCase):
         self.rejected("save", plain, "--themed", self.draft(themed.replace("14:20", "20:14"), "swapped.md"), "--theme", "telegram",
                       pattern=r"lost the number 14:20", status=1)
 
+    def test_links_are_compared_within_their_own_items(self):
+        refunds, vendor = "[Refund runbook](https://wiki.example.com/refunds)", "[Vendor runbook](https://wiki.example.com/vendor)"
+        plain_text = f"*Shipped*\n- Wrote the {refunds}.\n*Blocked*\n- Waiting on the {vendor}.\n"
+        plain = self.draft(plain_text, "plain.md")
+        lines = self.themed("telegram")
+        themed = plain_text.replace("*Shipped*", lines["Shipped"]).replace("*Blocked*", lines["Blocked"])
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "telegram", "--plain", plain)
+        swapped = self.draft(themed.replace(refunds, "@@").replace(vendor, refunds).replace("@@", vendor), "swapped.md")
+        result = self.rejected("lint", swapped, "--theme", "telegram", "--plain", plain, status=1)
+        self.assertIn("lost the link Refund runbook (https://wiki.example.com/refunds) under Shipped", result.stdout)
+        self.assertIn("has a link the plain one does not, under Blocked: Refund runbook", result.stdout)
+        self.rejected("save", plain, "--themed", swapped, "--theme", "telegram", pattern=r"lost the link Refund runbook", status=1)
+        self.assertFalse((self.home / "history").exists())
+
     def test_a_generated_heading_is_accepted_when_its_label_is_inside_its_emoji(self):
         for style in ("plain", "bold-markdown", "bold-mrkdwn"):
             with self.subTest(style=style):
@@ -810,6 +866,23 @@ class StandupTests(unittest.TestCase):
         self.assertIn("- Out Friday 01-09.", out)
         self.assertRegex(out.splitlines()[0], r"^:pig(_nose)?: \*Shipped\*$")
         self.success("lint", self.draft(out, "pig.md"), "--theme", "pig-latin", "--plain", plain)
+
+    def test_a_custom_theme_with_a_transform_is_run_with_its_own_settings(self):
+        space = {"id": "space-pig", "name": "Space pig", "voice": "Oink in orbit.", "rolls": None, "transform": "pig-latin",
+                 "headings": ["Victories", "Campaigns", "Sieges", "Dispatches"], "emoji": [":rocket:"]}
+        self.configure(themes={"custom": [space, {"id": "plain-voice", "name": "Plain", "voice": "Plain."}]})
+        plain = self.draft("*Shipped*\n- Fixed the quick build. Merged 14:20 UTC.\n*Blocked*\n- Waiting on Grace.\n", "plain.md")
+        out = self.success("transform", "pig-latin", plain, "--theme", "space-pig", "--seed", "fixed").stdout
+        self.assertEqual(out.splitlines()[0], ":rocket: *Victories*")
+        self.assertIn("- Fixed ethay ickquay uildbay.", out)
+        themed = self.draft(out, "space-pig.md")
+        self.success("lint", themed, "--theme", "space-pig", "--plain", plain)
+        self.success("save", plain, "--themed", themed, "--theme", "space-pig", "--now", "2026-01-05T23:00:00Z")
+        ducks = self.success("transform", "pig-latin", plain, "--theme", "space-pig", "--surge", "ducks", "--seed", "fixed").stdout
+        self.assertEqual(ducks.splitlines()[0], ":duck: *Victories*")
+        self.assertTrue(self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout.startswith(":pig"))   # without it: as before
+        self.rejected("transform", "pig-latin", plain, "--theme", "plain-voice", pattern=r"'plain-voice' does not use the transform", status=2)
+        self.rejected("transform", "pig-latin", plain, "--theme", "nobody", pattern=r"no theme called 'nobody'", status=2)
 
     def test_pig_latin_never_renames_a_person(self):
         text = "*Blocked*\n- Grace is waiting on Alice since Monday. Alice said the vendor is slow.\n"
