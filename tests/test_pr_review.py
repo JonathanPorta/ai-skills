@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "pr-review"
 SCRIPT = SKILL / "scripts" / "review.py"
 HEAD = "b7ce967c50e5ca13275b24d8825c60d74ebc3774"
+TARGET = ("--repo", "platform/infra", "--pr", "9")
 
 DIFF = """diff --git a/roles/indexer/tasks/main.yml b/roles/indexer/tasks/main.yml
 index 1111111..2222222 100644
@@ -78,8 +79,11 @@ def answer(name, default):
     return open(path).read() if os.path.exists(path) else default
 if os.path.exists(os.path.join(here, "fail")):
     sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+posted = os.path.exists(os.path.join(here, "calls.jsonl")) and '"POST"' in open(os.path.join(here, "calls.jsonl")).read().rsplit("\n", 2)[0]
 if args[:2] == ["api", "user"]:
     print("ada")
+elif ".head.sha" in args:
+    print(answer("head-after.txt", answer("head.txt", "")).strip() if posted else answer("head.txt", "").strip())
 elif "-X" in args and "DELETE" in args:
     print("{}")
 elif "-X" in args and "POST" in args:
@@ -104,6 +108,7 @@ class ReviewTests(unittest.TestCase):
         gh = self.bin / "gh"
         gh.write_text(FAKE_GH.replace("#!/usr/bin/env python3", f"#!{sys.executable}"), encoding="utf-8")
         gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        (self.bin / "head.txt").write_text(HEAD, encoding="utf-8")
         self.diff = self.write("change.diff", DIFF)
 
     def write(self, name, text):
@@ -144,8 +149,10 @@ class ReviewTests(unittest.TestCase):
 
     def payload(self, findings, *extra, mode="colleague"):
         out = self.tmp / "payload.json"
-        self.success("payload", findings, "--diff", self.diff, "--mode", mode, "--head", HEAD, "--out", str(out), *extra)
-        return json.loads(out.read_text(encoding="utf-8"))
+        self.success("payload", findings, "--diff", self.diff, "--mode", mode, *TARGET, "--head", HEAD, "--out", str(out), *extra)
+        wrapped = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(wrapped["target"], {"repo": "platform/infra", "pr": 9, "host": ""})
+        return wrapped["review"]
 
     # ------------------------------------------------------------ which lines can carry a comment
 
@@ -186,17 +193,18 @@ class ReviewTests(unittest.TestCase):
              "comment": "This enables the unit whatever the state is.", "required": "Follow the state."},
             {"path": "roles/indexer/defaults/main.yml", "line": 3, "comment": "Should this default to stopped?"},
             notes=["Did not run it."])
-        facts = self.facts("payload", path, "--diff", self.diff, "--mode", "colleague", "--head", HEAD, "--out", str(self.tmp / "payload.json"))
+        facts = self.facts("payload", path, "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", HEAD, "--out", str(self.tmp / "payload.json"))
         self.assertEqual((facts["mode"], facts["state"], facts["inline"]), ("colleague", "pending (the user submits it)", "1"))
+        self.assertEqual(facts["for"], "platform/infra#9 at b7ce967c50e5")
         self.assertIn("F2: roles/indexer/defaults/main.yml is not in the diff", facts["moved"])
-        payload = json.loads((self.tmp / "payload.json").read_text(encoding="utf-8"))
+        payload = json.loads((self.tmp / "payload.json").read_text(encoding="utf-8"))["review"]
         self.assertNotIn("event", payload)                                         # no event: GitHub keeps it pending
         self.assertEqual(payload["commit_id"], HEAD)
         self.assertEqual(payload["comments"], [{"path": "roles/indexer/tasks/main.yml", "line": 14, "side": "RIGHT",
                                                 "body": "This enables the unit whatever the state is."}])
         self.assertEqual(payload["body"], "Two things before this merges.\n\nAlso:\n\n- `roles/indexer/defaults/main.yml:3`: Should this default to stopped?")
         self.assertNotIn("Did not run it", payload["body"])                        # that is for the user, in the conversation
-        self.rejected("payload", path, "--diff", self.diff, "--mode", "colleague", "--head", HEAD, "--event", "APPROVE",
+        self.rejected("payload", path, "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", HEAD, "--event", "APPROVE",
                       "--out", str(self.tmp / "no.json"), pattern=r"left pending for the user to submit")
         self.assertFalse((self.tmp / "no.json").exists())
 
@@ -238,10 +246,10 @@ class ReviewTests(unittest.TestCase):
         )
         for text, pattern in cases:
             with self.subTest(text=text[:40]):
-                self.rejected("payload", self.write("bad.json", text), "--diff", self.diff, "--mode", "colleague", "--head", HEAD,
+                self.rejected("payload", self.write("bad.json", text), "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", HEAD,
                               "--out", str(self.tmp / "bad-payload.json"), pattern=pattern)
-        self.rejected("payload", self.findings(good), "--diff", self.diff, "--mode", "colleague", "--head", "main",
-                      "--out", str(self.tmp / "x.json"), pattern=r"--head must be the pull request's head commit")
+        self.rejected("payload", self.findings(good), "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", "b7ce967",
+                      "--out", str(self.tmp / "x.json"), pattern=r"--head must be the pull request's full head commit")
         self.rejected("check", self.findings(good), "--diff", str(self.tmp / "missing.diff"), pattern=r"cannot read diff")
 
     # ------------------------------------------------------------ talking to GitHub
@@ -260,8 +268,8 @@ class ReviewTests(unittest.TestCase):
 
     def test_post_leaves_a_colleague_review_pending(self):
         self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "Enabled whatever the state is."}))
-        facts = self.facts("post", str(self.tmp / "payload.json"), "--repo", "platform/infra", "--pr", "9")
-        self.assertEqual((facts["state"], facts["review"], facts["inline"]), ("PENDING", "77", "1"))
+        facts = self.facts("post", str(self.tmp / "payload.json"))                # the payload names its own pull request
+        self.assertEqual((facts["state"], facts["review"], facts["inline"], facts["stale"]), ("PENDING", "77", "1", "no"))
         self.assertIn("the user opens the pull request", facts["next"])
         sent = [call for call in self.calls() if "POST" in call["args"]]
         self.assertEqual(len(sent), 1)
@@ -272,13 +280,14 @@ class ReviewTests(unittest.TestCase):
     def test_post_will_not_submit_unless_told_to(self):
         self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}), mode="gate")
         payload = str(self.tmp / "payload.json")
-        self.rejected("post", payload, "--repo", "platform/infra", "--pr", "9", pattern=r"would be submitted as COMMENT\. Pass --submit")
+        self.rejected("post", payload, pattern=r"would be submitted as COMMENT\. Pass --submit")
         self.assertEqual(self.calls(), [])                                         # it stopped before talking to GitHub
         facts = self.facts("post", payload, "--repo", "platform/infra", "--pr", "9", "--submit")
         self.assertEqual(facts["state"], "COMMENTED")
         self.assertNotIn("next", facts)
-        self.rejected("post", self.write("odd.json", json.dumps({"commit_id": HEAD, "event": "MERGE"})), "--repo", "platform/infra", "--pr", "9",
-                      "--submit", pattern=r"unknown event 'MERGE'")
+        odd = {"target": {"repo": "platform/infra", "pr": 9, "host": ""}, "review": {"commit_id": HEAD, "event": "MERGE"}}
+        self.rejected("post", self.write("odd.json", json.dumps(odd)), "--submit", pattern=r"unknown event 'MERGE'")
+        self.rejected("post", self.write("bare.json", json.dumps({"commit_id": HEAD})), pattern=r"is not a review payload")
         self.rejected("post", self.write("other.json", '{"hello": 1}'), "--repo", "platform/infra", "--pr", "9", pattern=r"is not a review payload")
 
     def test_post_does_not_discard_a_pending_review_the_user_already_has(self):
@@ -292,6 +301,51 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(deleted), 1)
         self.assertIn("repos/platform/infra/pulls/9/reviews/6", deleted[0])        # theirs only, never another person's
         self.assertEqual(len([call for call in self.calls() if "POST" in call["args"]]), 1)
+
+    def test_post_reads_every_page_of_reviews(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}))
+        payload = str(self.tmp / "payload.json")
+        (self.bin / "reviews.json").write_text("[]\n[]\n", encoding="utf-8")       # gh prints one array per page
+        self.assertEqual(self.facts("post", payload)["state"], "PENDING")
+        (self.bin / "calls.jsonl").unlink()
+        (self.bin / "reviews.json").write_text('[{"id": 5, "user": "grace"}]\n[]\n[{"id": 6, "user": "ada"}]\n', encoding="utf-8")
+        self.rejected("post", payload, pattern=r"ada already has a pending review on this pull request \(id 6\)")
+        (self.bin / "reviews.json").write_text("not json", encoding="utf-8")
+        self.rejected("post", payload, pattern=r"gh returned something that is not JSON")
+
+    def test_post_refuses_a_review_of_a_commit_that_is_no_longer_the_head(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}), mode="gate")
+        payload = str(self.tmp / "payload.json")
+        (self.bin / "head.txt").write_text("c" * 40, encoding="utf-8")            # someone pushed after the review was written
+        self.rejected("post", payload, "--submit", pattern=r"platform/infra#9 has moved: the review is about b7ce967c50e5 and the head is now cccccccccccc")
+        self.assertFalse(any("POST" in call["args"] for call in self.calls()))
+        (self.bin / "head.txt").write_text(HEAD, encoding="utf-8")
+        (self.bin / "head-after.txt").write_text("d" * 40, encoding="utf-8")       # a push lands while it is being posted
+        result = self.run_cli("post", payload, "--submit")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("stale=yes: the head moved to dddddddddddd", result.stdout)
+
+    def test_post_will_not_send_a_payload_to_another_pull_request(self):
+        self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}))
+        payload = str(self.tmp / "payload.json")
+        for extra in (("--pr", "10"), ("--repo", "platform/other"), ("--host", "git.example.com")):
+            self.rejected("post", payload, *extra, pattern=r"was built for platform/infra#9, not for the pull request named here")
+        self.assertEqual(self.calls(), [])
+        self.success("post", payload, "--repo", "platform/infra", "--pr", "9")
+
+    def test_quoted_paths_and_odd_line_separators_do_not_move_a_comment(self):
+        odd = ('diff --git "a/caf\\303\\251 notes.txt" "b/caf\\303\\251 notes.txt"\n'
+               'index 1111111..2222222 100644\n--- "a/caf\\303\\251 notes.txt"\n+++ "b/caf\\303\\251 notes.txt"\n'
+               '@@ -1,1 +1,3 @@\n one\n+two\u2028+still line two\n+three\n'
+               'diff --git a/with space.md b/with space.md\nindex 1111111..2222222 100644\n--- a/with space.md\t\n+++ b/with space.md\t\n'
+               '@@ -1,1 +1,2 @@\n one\n+two\n')
+        path = self.write("odd.diff", odd)
+        table = {(row[0], row[1]): row[2] for row in (line.split("\t") for line in self.success("lines", path).stdout.splitlines())}
+        self.assertEqual(table[("café notes.txt", "RIGHT")], "1-3")              # the real name, and U+2028 is part of line 2
+        self.assertEqual(table[("with space.md", "RIGHT")], "1-2")
+        found = self.findings({"path": "café notes.txt", "line": 3, "comment": "x"}, {"path": "café notes.txt", "line": 4, "comment": "y"})
+        rows = [line.split("\t")[1] for line in self.success("check", found, "--diff", path).stdout.splitlines()[:-1]]
+        self.assertEqual(rows, ["inline", "summary"])
 
     def test_without_gh_the_network_commands_say_so_and_the_rest_still_work(self):
         payload = self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"})
@@ -317,7 +371,7 @@ class ReviewTests(unittest.TestCase):
     def test_the_documented_findings_example_is_accepted(self):
         text = (SKILL / "references" / "findings-format.md").read_text(encoding="utf-8")
         example = text.split("```json\n", 1)[1].split("```", 1)[0]
-        self.success("payload", self.write("example.json", example), "--diff", self.diff, "--mode", "colleague", "--head", HEAD,
+        self.success("payload", self.write("example.json", example), "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", HEAD,
                      "--out", str(self.tmp / "example-payload.json"))
 
     def test_no_private_or_personal_detail_in_the_published_skill(self):

@@ -46,8 +46,10 @@ skill itself is generic.
     because its line is not in the diff.
   - `payload` writes the review as JSON. In colleague mode it never carries an
     event, so it stays pending.
-  - `post` sends it with `gh`. It refuses to submit without `--submit`, and it
-    stops when you already have a pending review on that pull request.
+  - `post` sends it with `gh`, to the pull request the payload was built for.
+    It refuses to submit without `--submit`, stops when you already have a
+    pending review there, and stops when the head commit has moved since the
+    review was written.
 - `assets/`: icon and an example profile.
 - `references/`: reading a change, the findings format, and GitHub's rules.
 
@@ -70,7 +72,9 @@ diff can carry a comment (added, removed and unchanged lines, several files and
 hunks, new and deleted files), findings that land inline and in the summary,
 ranges, both modes' comment text, that a colleague payload never carries an
 event, every refusal (`--event` in colleague mode, submitting without
-`--submit`, an existing pending review), `--replace`, GitHub Enterprise hosts,
+`--submit`, an existing pending review, a head that moved, another pull
+request), `--replace`, reviews listed over several pages, paths Git quotes,
+GitHub Enterprise hosts,
 and the profile. `gh` is replaced by a recording stand-in, so the tests never
 reach a network. They verify the mechanics. Whether a review is right is judged
 by reading it.

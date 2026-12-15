@@ -29,7 +29,6 @@ FINDING_KEYS = {"id", "path", "line", "start_line", "side", "severity", "title",
 DOCUMENT_KEYS = {"summary", "findings", "notes"}
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 class Problem(Exception):
@@ -49,8 +48,19 @@ def commentable_lines(diff: str) -> dict[str, dict[str, set[int]]]:
     before = None                                             # the file's old name: a deleted file has no new one
     old = new = 0
     in_hunk = False
-    bare = lambda name, prefix: None if name == "/dev/null" else (name[2:] if name.startswith(prefix) else name)
-    for line in diff.splitlines():
+    def bare(name: str, prefix: str) -> str | None:
+        name = unquote_path(name)
+        if name == "/dev/null":
+            return None
+        return name[2:] if name.startswith(prefix) else name
+
+    # Only a newline ends a record. str.splitlines() would also break at form feeds and Unicode line
+    # separators, which Git treats as part of a line's content.
+    records = diff.split("\n")
+    if records and records[-1] == "":
+        records.pop()                                         # the newline that ends the diff, not an empty line of it
+    for line in records:
+        line = line[:-1] if line.endswith("\r") and not line.startswith(("+", "-", " ")) else line
         if line.startswith("diff --git "):
             current, before, in_hunk = None, None, False
         elif not in_hunk and line.startswith("--- "):
@@ -76,6 +86,33 @@ def commentable_lines(diff: str) -> dict[str, dict[str, set[int]]]:
                 elif not line.startswith("\\"):
                     in_hunk = False
     return files
+
+
+GIT_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def unquote_path(name: str) -> str:
+    """A path as Git prints it in a diff header. Git wraps a path in quotes and escapes it (octal bytes for
+    anything outside ASCII) when it holds special characters; an ordinary path is returned unchanged."""
+    name = name.split("\t")[0] if not name.startswith('"') else name
+    if not (len(name) >= 2 and name.startswith('"') and name.endswith('"')):
+        return name
+    raw, body, index = bytearray(), name[1:-1], 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 == len(body):
+            raw += char.encode("utf-8")
+            index += 1
+        elif body[index + 1] in GIT_ESCAPES:
+            raw.append(GIT_ESCAPES[body[index + 1]])
+            index += 2
+        elif body[index + 1:index + 4].isdigit() and len(body[index + 1:index + 4]) == 3:
+            raw.append(int(body[index + 1:index + 4], 8) & 0xFF)
+            index += 4
+        else:
+            raw += char.encode("utf-8")
+            index += 1
+    return raw.decode("utf-8", errors="replace")
 
 
 def read_text(path: str, what: str) -> str:
@@ -213,6 +250,25 @@ def run_gh(arguments: list[str], host: str | None, stdin: str | None = None) -> 
     return result.stdout
 
 
+def json_pages(text: str) -> list:
+    """Every item from gh's paginated output: one JSON array per page, printed one after another."""
+    items, decoder, index = [], json.JSONDecoder(), 0
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except ValueError as error:
+            raise Problem(f"gh returned something that is not JSON: {error}") from error
+        items += value if isinstance(value, list) else [value]
+    return items
+
+
+def pull_head(repo: str, number: int, host: str | None) -> str:
+    return run_gh(["api", f"repos/{repo}/pulls/{number}", "--jq", ".head.sha"], host).strip()
+
+
 def check_target(repo: str, number: int) -> None:
     if not REPO.fullmatch(repo):
         raise Problem("--repo must look like owner/name")
@@ -275,8 +331,9 @@ def command_check(args: argparse.Namespace) -> int:
 
 def command_payload(args: argparse.Namespace) -> int:
     """Write the review as the JSON GitHub expects. Colleague mode never carries an event, so it stays pending."""
-    if not SHA.fullmatch(args.head):
-        raise Problem("--head must be the pull request's head commit")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.head):
+        raise Problem("--head must be the pull request's full head commit, as the diff command prints it")
+    check_target(args.repo, args.pr)
     if args.mode == "colleague" and args.event:
         raise Problem("a colleague review is left pending for the user to submit; --event is for gate mode only")
     document = load_findings(args.findings)
@@ -284,8 +341,10 @@ def command_payload(args: argparse.Namespace) -> int:
         raise Problem("nothing to say: the findings file has no summary and no findings")
     footer = read_text(args.footer_file, "footer file").strip() if args.footer_file else (args.footer or "").strip()
     payload, moved = build_payload(document, commentable_lines(read_text(args.diff, "diff")), args.mode, args.head, args.event, footer)
-    Path(args.out).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    wrapped = {"target": {"repo": args.repo, "pr": args.pr, "host": args.host or ""}, "review": payload}
+    Path(args.out).write_text(json.dumps(wrapped, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"payload={args.out}")
+    print(f"for={args.repo}#{args.pr} at {args.head[:12]}")
     print(f"mode={args.mode}")
     print(f"state={'pending (the user submits it)' if 'event' not in payload else 'submitted as ' + payload['event']}")
     print(f"inline={len(payload['comments'])}")
@@ -295,36 +354,49 @@ def command_payload(args: argparse.Namespace) -> int:
 
 
 def command_post(args: argparse.Namespace) -> int:
-    """Send a payload to GitHub. A payload with no event becomes a pending review that only its author can see."""
-    check_target(args.repo, args.pr)
+    """Send a payload to the pull request it was built for. Without an event it becomes a pending review."""
     try:
-        payload = json.loads(read_text(args.payload, "payload"))
+        wrapped = json.loads(read_text(args.payload, "payload"))
     except ValueError as error:
         raise Problem(f"{args.payload} is not valid JSON: {error}") from error
-    if not isinstance(payload, dict) or "commit_id" not in payload:
+    target = wrapped.get("target") if isinstance(wrapped, dict) else None
+    payload = wrapped.get("review") if isinstance(wrapped, dict) else None
+    if not isinstance(target, dict) or not isinstance(payload, dict) or "commit_id" not in payload:
         raise Problem(f"{args.payload} is not a review payload; make one with the payload command")
+    repo, number, host = str(target.get("repo", "")), target.get("pr"), target.get("host") or None
+    if not isinstance(number, int) or isinstance(number, bool):
+        raise Problem(f"{args.payload} does not say which pull request it is for")
+    check_target(repo, number)
+    if (args.repo and args.repo != repo) or (args.pr is not None and args.pr != number) or (args.host and args.host != (host or "")):
+        raise Problem(f"{args.payload} was built for {repo}#{number}" + (f" on {host}" if host else "") + ", not for the pull request named here")
     event = payload.get("event")
     if event is not None and event not in EVENTS:
         raise Problem(f"{args.payload}: unknown event {event!r}")
     if event is not None and not args.submit:
         raise Problem(f"{args.payload} would be submitted as {event}. Pass --submit to send it, or build it in colleague mode to leave it pending")
-    me = run_gh(["api", "user", "--jq", ".login"], args.host).strip()
-    reviews = json.loads(run_gh(["api", f"repos/{args.repo}/pulls/{args.pr}/reviews", "--paginate", "--jq",
-                                 "[.[] | select(.state == \"PENDING\") | {id: .id, user: .user.login}]"], args.host) or "[]")
-    mine = [review for review in reviews if review["user"] == me]
+    live = pull_head(repo, number, host)
+    if live != payload["commit_id"]:
+        raise Problem(f"{repo}#{number} has moved: the review is about {payload['commit_id'][:12]} and the head is now {live[:12]}. "
+                      "Nothing was posted. Fetch the diff again and rebuild the review")
+    me = run_gh(["api", "user", "--jq", ".login"], host).strip()
+    reviews = json_pages(run_gh(["api", f"repos/{repo}/pulls/{number}/reviews", "--paginate", "--jq",
+                                 "[.[] | select(.state == \"PENDING\") | {id: .id, user: .user.login}]"], host))
+    mine = [review for review in reviews if isinstance(review, dict) and review.get("user") == me]
     if mine and not args.replace:
         raise Problem(f"{me} already has a pending review on this pull request (id {mine[0]['id']}). GitHub allows one. "
                       "Submit or discard it, or pass --replace to discard it and post this one")
     for review in mine:
-        run_gh(["api", "-X", "DELETE", f"repos/{args.repo}/pulls/{args.pr}/reviews/{review['id']}"], args.host)
-    created = json.loads(run_gh(["api", "-X", "POST", f"repos/{args.repo}/pulls/{args.pr}/reviews", "--input", "-"], args.host, stdin=json.dumps(payload)))
+        run_gh(["api", "-X", "DELETE", f"repos/{repo}/pulls/{number}/reviews/{review['id']}"], host)
+    created = json.loads(run_gh(["api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-"], host, stdin=json.dumps(payload)))
+    after = pull_head(repo, number, host)
     print(f"review={created.get('id')}")
     print(f"state={created.get('state')}")
     print(f"url={created.get('html_url')}")
     print(f"inline={len(payload.get('comments', []))}")
+    print(f"stale={'no' if after == payload['commit_id'] else 'yes: the head moved to ' + after[:12] + ' while this was being posted; the review is about ' + payload['commit_id'][:12]}")
     if created.get("state") == "PENDING":
         print("next=the user opens the pull request, reads and edits the comments, and submits the review")
-    return 0
+    return 0 if after == payload["commit_id"] else 3
 
 
 def command_profile(args: argparse.Namespace) -> int:
@@ -377,14 +449,17 @@ def main() -> int:
     payload.add_argument("findings")
     payload.add_argument("--diff", required=True)
     payload.add_argument("--mode", required=True, choices=MODES)
-    payload.add_argument("--head", required=True, help="the head commit the review is about")
+    target(payload)
+    payload.add_argument("--head", required=True, help="the full head commit the review is about, as the diff command prints it")
     payload.add_argument("--event", choices=EVENTS, help="gate mode only (default COMMENT)")
     payload.add_argument("--footer", help="text to end the summary with, such as a marker your own tooling reads")
     payload.add_argument("--footer-file", help="the same, read from a file")
     payload.add_argument("--out", required=True)
     post = add("post", command_post, "Send a payload with gh. Without an event it becomes a pending review.")
     post.add_argument("payload")
-    target(post)
+    post.add_argument("--repo", help="only to double-check: the payload already names its pull request")
+    post.add_argument("--pr", type=int, help="only to double-check")
+    post.add_argument("--host", help="only to double-check")
     post.add_argument("--submit", action="store_true", help="allow a payload that carries an event to be submitted")
     post.add_argument("--replace", action="store_true", help="discard this user's existing pending review first")
     args = parser.parse_args()

@@ -27,7 +27,8 @@ Only lines inside a hunk of the diff: an added or unchanged line on the `RIGHT`
 side (the new file), a removed or unchanged line on the `LEFT` side (the old
 file). One comment on any other line makes GitHub reject the whole review, with
 an error that does not say which comment. `check` finds these before you post,
-and `payload` moves them into the summary.
+and `payload` moves them into the summary. Paths that Git quotes in a diff (a
+name with an accent or other special character) are read as the real path.
 
 A range uses `start_line` and `line`, both on the same side and inside one hunk.
 
@@ -38,6 +39,14 @@ request. A `COMMENT` review, and a pending one, are allowed. So when the
 reviewing account is the author's own (a solo owner whose agents share their
 login), submit `COMMENT` and state the verdict in the summary. A separate
 reviewing account lifts the limit.
+
+## A review is about one commit
+
+A review carries the commit it was written against, and GitHub accepts a review
+of a commit that is no longer the head. So `payload` records the pull request and
+the full head commit, and `post` compares that with the live head before sending
+anything. A mismatch stops it. A push that lands during the post is reported as
+`stale=yes`.
 
 ## Hosts
 

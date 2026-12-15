@@ -71,12 +71,16 @@ what they care about most in this review if the answer would change it.
    still reads correctly there.
 6. **Build and post.**
    - Colleague:
-     `python3 "$REVIEW" payload FINDINGS --diff DIFF_FILE --mode colleague --head HEAD --out PAYLOAD`
-     then `python3 "$REVIEW" post PAYLOAD --repo OWNER/NAME --pr N [--host HOST]`.
+     `python3 "$REVIEW" payload FINDINGS --diff DIFF_FILE --mode colleague --repo OWNER/NAME --pr N [--host HOST] --head HEAD --out PAYLOAD`
+     then `python3 "$REVIEW" post PAYLOAD`.
      It prints `state=PENDING` and the review's link.
    - Gate:
-     `python3 "$REVIEW" payload FINDINGS --diff DIFF_FILE --mode gate --head HEAD [--event EVENT] [--footer TEXT] --out PAYLOAD`
-     then `post PAYLOAD ... --submit`.
+     `python3 "$REVIEW" payload FINDINGS --diff DIFF_FILE --mode gate --repo OWNER/NAME --pr N [--host HOST] --head HEAD [--event EVENT] [--footer TEXT] --out PAYLOAD`
+     then `post PAYLOAD --submit`.
+   - The payload records which pull request and commit it is for. `post` reads
+     the live head first and refuses when it has moved: fetch the diff again and
+     redo the review for the new commit. If the head moves while the review is
+     being posted, it prints `stale=yes` and exits 3; say so to the user.
 7. **Tell the user**, in the conversation: what you think of the change in a few
    lines, the list of comments, what you did not check, and (colleague mode) the
    link, the fact that it is unsent, and which comments speak for them on
