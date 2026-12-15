@@ -501,9 +501,10 @@ def load_pack() -> dict:
 
 
 def all_themes(config: dict) -> list[dict]:
-    """Built-in themes, then the user's. A custom theme with a built-in id replaces it."""
+    """Built-in themes, then the user's. A custom theme with a built-in id replaces it, and so comes after the other built-ins."""
     themes = {theme["id"]: theme for theme in load_pack()["themes"]}
     for custom in config["themes"]["custom"]:
+        themes.pop(custom["id"], None)
         themes[custom["id"]] = custom
     return list(themes.values())
 

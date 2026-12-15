@@ -618,6 +618,17 @@ class StandupTests(unittest.TestCase):
         check(["space-opera\toff the die", "ghost\t5\t", "noir\toff the die"], {"4": "ghost", "5": "ghost", "6": "nature"},
               disabled=["space-opera"], custom=[custom("space-opera", 4, 5), custom("ghost", 5, 5)])
 
+    def test_a_custom_theme_with_a_built_in_id_claims_its_faces_after_every_built_in(self):
+        mine = {"id": "pirate", "name": "My pirate", "voice": "Arr.", "rolls": [4, 5], "headings": ["A", "B", "C", "D"]}
+        self.configure(themes={"custom": [mine]})
+        listing = self.success("theme").stdout
+        self.assertIn("pirate\t4-5\tMy pirate", listing)
+        self.assertIn("noir\toff the die", listing)                  # a later built-in does not take the faces back
+        path = self.draft(GOOD)
+        for seed in ("s37", "s17"):                                  # faces 4 and 5
+            self.assertEqual(self.facts("roll", path, "--seed", seed)["theme"], "pirate")
+        self.assertNotIn("pirate\t2-3", listing)                     # and the replaced theme's own faces went with it
+
     def test_theme_emoji_can_be_switched_off_and_odd_section_counts_keep_their_names(self):
         self.configure(themes={"emoji": False})
         self.assertEqual(self.themed("pirate")["Shipped"], "*Plunder Aboard*")
