@@ -8,12 +8,14 @@ the shipped examples drifting from the rules they illustrate.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import unittest
 
 try:
@@ -628,6 +630,35 @@ class StandupTests(unittest.TestCase):
         for seed in ("s37", "s17"):                                  # faces 4 and 5
             self.assertEqual(self.facts("roll", path, "--seed", seed)["theme"], "pirate")
         self.assertNotIn("pirate\t2-3", listing)                     # and the replaced theme's own faces went with it
+
+    def test_state_is_replaced_in_one_step_so_a_reader_never_sees_it_empty(self):
+        spec = importlib.util.spec_from_file_location("standup_under_test", SCRIPT)
+        standup = importlib.util.module_from_spec(spec)
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True        # no __pycache__ inside the published skill
+        self.addCleanup(setattr, sys, "dont_write_bytecode", keep)
+        spec.loader.exec_module(standup)
+        path = self.home / "state.json"
+        standup.write_state(self.home, {"inspiration": 1})
+        first = path.stat().st_ino
+        standup.write_state(self.home, {"inspiration": 2})
+        self.assertNotEqual(path.stat().st_ino, first)               # a new file moved into place, not the old one truncated
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(entry.name for entry in self.home.iterdir()), ["state.json"])
+        seen, stop = [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                seen.append(path.read_text(encoding="utf-8"))
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        for count in range(300):
+            standup.write_state(self.home, {"inspiration": count})
+        stop.set()
+        reader.join()
+        self.assertTrue(seen)
+        for text in seen:
+            json.loads(text)
 
     def test_theme_emoji_can_be_switched_off_and_odd_section_counts_keep_their_names(self):
         self.configure(themes={"emoji": False})

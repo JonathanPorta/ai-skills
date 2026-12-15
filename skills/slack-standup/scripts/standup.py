@@ -742,6 +742,12 @@ def read_state(home: Path) -> dict:
     return state
 
 
+def write_state(home: Path, state: dict) -> None:
+    """Replace state.json in one step, so a reader sees the old file or the new one and never a half-written one."""
+    private_dir(home)
+    write_together({home / "state.json": json.dumps(state, indent=2) + "\n"})
+
+
 def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     """Roll a twenty-sided die for a theme. The die is rolled here, so nobody gets to choose the number."""
     themes = config["themes"]
@@ -775,8 +781,7 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     if natural == 20:
         state["inspiration"] += 1
     if args.reroll or natural == 20:
-        private_dir(home)
-        private_write(home / "state.json", json.dumps(state, indent=2) + "\n")
+        write_state(home, state)
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
