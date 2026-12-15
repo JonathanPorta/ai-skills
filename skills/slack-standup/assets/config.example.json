@@ -1,0 +1,14 @@
+{
+  "_about": "Settings the helper script reads. Every key is optional; these are the defaults. See references/configuration.md.",
+  "sections": ["Shipped", "WIP'd", "Blocked", "Heads Up"],
+  "extra_sections": [],
+  "profile": "",
+  "heading_style": "bold-mrkdwn",
+  "link_style": "markdown",
+  "max_bullets": 12,
+  "max_line_length": 300,
+  "stale_after_workdays": 2,
+  "workdays": [1, 2, 3, 4, 5],
+  "banned_phrases": [],
+  "ticket_pattern": "[A-Z][A-Z0-9]+-[0-9]+"
+}

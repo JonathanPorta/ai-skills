@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Slack Standup</title>
+  <rect width="128" height="128" rx="28" fill="#202C40"/>
+  <path d="M30 22h68a10 10 0 0 1 10 10v54a10 10 0 0 1-10 10H58l-18 14V96H30a10 10 0 0 1-10-10V32a10 10 0 0 1 10-10z" fill="#F6F7FA"/>
+  <rect x="32" y="34" width="10" height="10" rx="3" fill="#4B8D45"/>
+  <rect x="48" y="36" width="48" height="6" rx="3" fill="#CBD3DF"/>
+  <rect x="32" y="49" width="10" height="10" rx="3" fill="#2581B7"/>
+  <rect x="48" y="51" width="40" height="6" rx="3" fill="#CBD3DF"/>
+  <rect x="32" y="64" width="10" height="10" rx="3" fill="#B8504A"/>
+  <rect x="48" y="66" width="30" height="6" rx="3" fill="#CBD3DF"/>
+  <rect x="32" y="79" width="10" height="10" rx="3" fill="#5868AE"/>
+  <rect x="48" y="81" width="44" height="6" rx="3" fill="#CBD3DF"/>
+</svg>
