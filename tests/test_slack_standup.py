@@ -1447,6 +1447,51 @@ class StandupTests(unittest.TestCase):
         state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
         self.assertEqual((state["campaign"]["theme"], state["poll"]), ("pirate", None))
 
+    def picks_while_held(self, count, between):
+        """Start picks that have read the poll, hold them at the lock while `between` runs, then let them go."""
+        import fcntl
+        import time
+        good = self.draft(GOOD)
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            running = [subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), "roll", good, "--pick", "2"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                       for _ in range(count)]
+            time.sleep(1.0)
+            between()
+        finally:
+            os.close(handle)
+        return [(process.returncode, out + err) for process in running for out, err in [process.communicate(timeout=30)]]
+
+    def test_a_pick_never_clears_a_poll_it_did_not_read(self):
+        def replace():
+            state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            state["poll"] = {"date": "2026-01-08", "options": ["noir", "pirate", "weather"]}
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (result,) = self.picks_while_held(1, replace)
+        self.assertEqual(result[0], 2, result)
+        self.assertRegex(result[1], r"replaced or already picked")
+        self.assertNotIn("theme=", result[1])
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["poll"], {"date": "2026-01-08", "options": ["noir", "pirate", "weather"]})
+        self.success("roll", self.draft(GOOD), "--pick", "2")                       # the new poll can still be picked
+
+    def test_one_poll_gives_one_pick_even_when_two_start_together(self):
+        results = self.picks_while_held(2, lambda: None)
+        self.assertEqual(sorted(code for code, _ in results), [0, 2], results)
+        self.assertEqual(sum("theme=" in text for _, text in results), 1)
+        self.assertIsNone(json.loads((self.home / "state.json").read_text(encoding="utf-8"))["poll"])
+
+    def test_a_finished_pick_does_not_take_a_later_poll_with_it(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.success("roll", self.draft(GOOD), "--pick", "1")
+        later = self.facts("poll", "--seed", "b", "--now", "2026-01-08T12:00:00Z")
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(",".join(state["poll"]["options"]), later["options"])
+
     def test_notes_and_achievements_written_at_the_same_moment_all_survive(self):
         self.configure(achievements={"announce": "heads-up"})
         good = self.draft(GOOD)

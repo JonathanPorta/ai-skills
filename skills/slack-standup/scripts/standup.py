@@ -1124,7 +1124,11 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         if not 1 <= args.pick <= len(poll["options"]):
             raise Problem(f"--pick must be between 1 and {len(poll['options'])}")
         theme = find_theme(config, poll["options"][args.pick - 1])
-        state = change_state(home, lambda fresh: fresh.update(poll=None))
+        def take(fresh: dict) -> None:                      # checked and cleared in the same hold that reads it
+            if fresh["poll"] != poll:
+                raise Problem("that poll was replaced or already picked; nothing was picked, and the poll command starts a new one")
+            fresh.update(poll=None)
+        state = change_state(home, take)
         print("quiet=no")
         print(f"picked={args.pick}")
         print(f"theme={theme['id']}")
