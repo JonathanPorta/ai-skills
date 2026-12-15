@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -565,6 +566,53 @@ class StandupTests(unittest.TestCase):
         self.assertEqual(again["inspiration"], "0")
         self.rejected("roll", path, "--reroll", pattern=r"no inspiration banked", status=2)
 
+    def rolls_while_held(self, count, *args):
+        """Start rolls that have read the state, hold them at the lock until each is waiting, then let them go."""
+        import fcntl
+        import time
+        path = self.draft(GOOD)
+        self.home.mkdir(parents=True, exist_ok=True)
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            running = [subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), "roll", path, *args],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                       for _ in range(count)]
+            time.sleep(1.0)
+        finally:
+            os.close(handle)
+        return [(process.returncode, out + err) for process in running for out, err in [process.communicate(timeout=30)]]
+
+    def banked(self):
+        return json.loads((self.home / "state.json").read_text(encoding="utf-8"))["inspiration"]
+
+    def test_two_natural_twenties_rolled_together_bank_two(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        results = self.rolls_while_held(2, "--seed", "s2")
+        self.assertEqual([code for code, _ in results], [0, 0], results)
+        self.assertEqual(self.banked(), 2)
+        self.assertEqual(sorted(re.findall(r"inspiration=(\d)", text)[0] for _, text in results), ["1", "2"])
+
+    def test_two_rerolls_from_one_credit_give_one_success(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        self.facts("roll", self.draft(GOOD), "--seed", "s2")                       # banks one
+        self.assertEqual(self.banked(), 1)
+        results = self.rolls_while_held(2, "--reroll", "--seed", "s6")
+        self.assertEqual(sorted(code for code, _ in results), [0, 2], results)
+        self.assertEqual(sum("no inspiration banked" in text for _, text in results), 1)
+        self.assertEqual(self.banked(), 0)
+
+    def test_an_earn_and_then_a_spend_one_after_the_other_still_work(self):
+        path = self.draft(GOOD)
+        self.facts("roll", path, "--seed", "s2")
+        self.facts("roll", path, "--seed", "s2")
+        self.assertEqual(self.banked(), 2)
+        self.assertEqual(self.facts("roll", path, "--reroll", "--seed", "s6")["inspiration"], "1")
+        self.assertEqual(self.banked(), 1)
+
     def test_a_serious_status_is_not_offered_a_theme(self):
         path = self.draft(GOOD.replace("Out Friday 01-09.", "Postmortem for Monday's outage is Friday."))
         hushed = self.facts("roll", path, "--seed", "s6")
@@ -747,6 +795,18 @@ class StandupTests(unittest.TestCase):
         recoded = self.draft(same.replace("`:foo:`", "`:bar:`"), "recoded.md")
         result = self.rejected("lint", recoded, "--theme", "telegram", "--plain", plain, status=1)
         self.assertIn("lost `:foo:` under Shipped", result.stdout)
+
+    def test_an_item_keeps_its_numbers_in_the_order_the_plain_item_has_them(self):
+        plain = self.draft("*Shipped*\n- Latency 3 ms; errors 7.\n", "plain.md")
+        lines = self.themed("telegram")
+        same = f"{lines['Shipped']}\n- Latency 3 ms; errors 7.\n"
+        self.success("lint", self.draft(same, "same.md"), "--theme", "telegram", "--plain", plain)
+        reworded = self.draft(f"{lines['Shipped']}\n- Latency held at 3 ms, with 7 errors.\n", "ok.md")
+        self.success("lint", reworded, "--theme", "telegram", "--plain", plain)
+        swapped = self.draft(same.replace("3 ms; errors 7", "7 ms; errors 3"), "swapped.md")
+        result = self.rejected("lint", swapped, "--theme", "telegram", "--plain", plain, pattern=r"changed the order of the numbers under Shipped: 3, 7 became 7, 3", status=1)
+        self.assertNotIn("lost the number", result.stdout)
+        self.rejected("save", plain, "--themed", swapped, "--theme", "telegram", pattern=r"changed the order of the numbers under Shipped: 3, 7 became 7, 3", status=1)
 
     def test_extra_sections_keep_their_emoji_and_their_own_order(self):
         self.configure(extra_sections=["Migration", "Build Health"])

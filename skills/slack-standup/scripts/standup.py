@@ -996,6 +996,9 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
             was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
             problems += [f"the themed status lost the link {text} ({url}) under {name}" for text, url in was[0] - now[0] - lost]   # moved, not gone
             problems += [f"the themed status has a link the plain one does not, under {name}: {text} ({url})" for text, url in now[0] - was[0] - gained]
+            order = [NUMBER.findall(visible(undressed(one), style)) for one in (plain_line, themed_line)]
+            if was[1] == now[1] and order[0] != order[1]:        # the same numbers, so any change is a swap of what they describe
+                problems.append(f"the themed status changed the order of the numbers under {name}: {', '.join(order[0])} became {', '.join(order[1])}")
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
@@ -1191,8 +1194,11 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         print(f"say=Campaign week, day {campaign['day']} of {campaign['days']}: {theme['name']}.")
         return 0
     if args.reroll:
-        if state["inspiration"] < 1:
-            raise Problem("no inspiration banked; a natural 20 earns one")
+        def spend(fresh: dict) -> None:                     # checked and spent in the same hold that reads it
+            if fresh["inspiration"] < 1:
+                raise Problem("no inspiration banked; a natural 20 earns one")
+            fresh["inspiration"] -= 1
+        state = change_state(home, spend)
     table = roll_table(config)
     seed = args.seed or secrets.token_hex(8)
     dice = random.Random(seed)
@@ -1209,9 +1215,8 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     pack = load_pack()
     surge = dice.choice(pack["surges"]) if dice.random() < SURGE_CHANCE else None
     fortune = dice.choice(pack["fortunes"]) if surge and surge["id"] == "fortune" else ""
-    if args.reroll or natural == 20:                          # spend one, bank one, against what is on file now
-        earned = (1 if natural == 20 else 0) - (1 if args.reroll else 0)
-        state = change_state(home, lambda fresh: fresh.update(inspiration=max(0, fresh["inspiration"] + earned)))
+    if natural == 20:                                         # bank one, against what is on file now
+        state = change_state(home, lambda fresh: fresh.update(inspiration=fresh["inspiration"] + 1))
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:

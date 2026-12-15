@@ -108,6 +108,8 @@ When the user says "give it a theme" or "roll for it":
 
 - Every link, ticket key, number, date, time, name and `code` from the plain
   status appears unchanged, and link text is never altered.
+- An item keeps its numbers in the order the plain item has them. The check
+  holds each number to its place, so a reworded item may not swap two values.
 - A Blocked item still says in plain words who or what it waits on and since when.
 - People are not characters: a teammate's name is never changed or given a role.
 - Extra sections stay plain.
