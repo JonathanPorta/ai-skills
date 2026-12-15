@@ -471,12 +471,14 @@ def write_together(writes: dict[Path, str | None]) -> None:
 
 
 @contextlib.contextmanager
-def one_save_at_a_time(history: Path):
-    """Hold the history folder while a status is saved, so two saves cannot each rewrite the log from the same reading."""
+def holding(folder: Path):
+    """Hold a folder while something in it is read and then rewritten, so two commands cannot each write from the
+    same reading and lose the other's change. The history folder is held for a save; the status home is held for
+    the notes and for state.json. Where both are needed the home is taken first."""
     if fcntl is None:                                         # no advisory locks on this platform
         yield
         return
-    handle = os.open(history, os.O_RDONLY)
+    handle = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
@@ -1023,6 +1025,16 @@ def write_state(home: Path, state: dict) -> None:
     private_write(home / "state.json", json.dumps(state, indent=2) + "\n")
 
 
+def change_state(home: Path, change) -> dict:
+    """Apply one change to state.json with the home held: read what is there now, change it, write it back."""
+    private_dir(home)
+    with holding(home):
+        state = read_state(home)
+        change(state)
+        write_state(home, state)
+    return state
+
+
 def campaign_first_day(campaign: dict, config: dict) -> date:
     """Day 1 of a campaign: the day it was started, or the next working day when that was a day off."""
     start = date.fromisoformat(campaign["start"])
@@ -1055,11 +1067,9 @@ def command_campaign(args: argparse.Namespace, home: Path, config: dict) -> int:
         theme = find_theme(config, args.theme)
         if not 2 <= args.days <= 20:
             raise Problem("--days must be between 2 and 20 working days")
-        state["campaign"] = {"theme": theme["id"], "start": today.isoformat(), "days": args.days}
-        write_state(home, state)
+        state = change_state(home, lambda fresh: fresh.update(campaign={"theme": theme["id"], "start": today.isoformat(), "days": args.days}))
     elif args.action == "end":
-        state["campaign"] = None
-        write_state(home, state)
+        state = change_state(home, lambda fresh: fresh.update(campaign=None))
     current = campaign_now(state, today, config)
     if not current:
         print("campaign=none")
@@ -1084,9 +1094,7 @@ def command_poll(args: argparse.Namespace, home: Path, config: dict) -> int:
         raise Problem("not enough themes switched on to offer a choice")
     today = now_utc(args).date()
     picked = random.Random(args.seed or today.isoformat()).sample(enabled, args.options)
-    state = read_state(home)
-    state["poll"] = {"date": today.isoformat(), "options": [theme["id"] for theme in picked]}
-    write_state(home, state)
+    change_state(home, lambda fresh: fresh.update(poll={"date": today.isoformat(), "options": [theme["id"] for theme in picked]}))
     choices = "  ".join(f"{NUMBER_EMOJI[index]} {theme['name']}" for index, theme in enumerate(picked))
     print(f"options={','.join(theme['id'] for theme in picked)}")
     print(f"line=Pick the theme of my next status with a reaction: {choices}")
@@ -1112,8 +1120,7 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         if not 1 <= args.pick <= len(poll["options"]):
             raise Problem(f"--pick must be between 1 and {len(poll['options'])}")
         theme = find_theme(config, poll["options"][args.pick - 1])
-        state["poll"] = None
-        write_state(home, state)
+        state = change_state(home, lambda fresh: fresh.update(poll=None))
         print("quiet=no")
         print(f"picked={args.pick}")
         print(f"theme={theme['id']}")
@@ -1138,7 +1145,6 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     if args.reroll:
         if state["inspiration"] < 1:
             raise Problem("no inspiration banked; a natural 20 earns one")
-        state["inspiration"] -= 1
     table = roll_table(config)
     seed = args.seed or secrets.token_hex(8)
     dice = random.Random(seed)
@@ -1155,10 +1161,9 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     pack = load_pack()
     surge = dice.choice(pack["surges"]) if dice.random() < SURGE_CHANCE else None
     fortune = dice.choice(pack["fortunes"]) if surge and surge["id"] == "fortune" else ""
-    if natural == 20:
-        state["inspiration"] += 1
-    if args.reroll or natural == 20:
-        write_state(home, state)
+    if args.reroll or natural == 20:                          # spend one, bank one, against what is on file now
+        earned = (1 if natural == 20 else 0) - (1 if args.reroll else 0)
+        state = change_state(home, lambda fresh: fresh.update(inspiration=max(0, fresh["inspiration"] + earned)))
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
@@ -1532,7 +1537,8 @@ def command_note(args: argparse.Namespace, home: Path, config: dict) -> int:
     if not text:
         raise Problem("a note needs some text")
     private_dir(home)
-    private_write(home / "inbox.md", f"- {now_utc(args).date().isoformat()} {text}\n", append=True)
+    with holding(home):
+        private_write(home / "inbox.md", f"- {now_utc(args).date().isoformat()} {text}\n", append=True)
     print(f"noted for the next status ({len(waiting_notes(home))} waiting)")
     return 0
 
@@ -1740,46 +1746,45 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
         date.fromisoformat(day)
     except ValueError as error:
         raise Problem("--date must look like 2026-01-05") from error
-    notes = waiting_notes(home)
-    used = notes_used(notes, args.notes)                        # refused here, nothing has been created yet
-    history = history_dir(home, config)
-    if history.parent == home:
-        private_dir(home)
-    private_dir(history)
-    with one_save_at_a_time(history):
-        target = history / f"{day}.md"
-        if target.exists() and not args.replace:
-            raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
-        themed_target = history / f"{day}.themed.md"
-        counts = section_counts(text, config)
-        shipped_label, blocked_label = role_labels(config)
-        entry = {"date": day, "saved_at": stamp(now), "sections": counts,
-                 "shipped": counts.get(shipped_label, 0), "blocked": counts.get(blocked_label, 0) if blocked_label else None,
-                 "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
-        log = [past for past in read_log(history) if past["date"] != day] + [entry]
-        ended = lambda body: body if body.endswith("\n") else body + "\n"
-        writes: dict[Path, str | None] = {
-            target: ended(text),
-            themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
-            history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
-        }
-        waiting = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
-        if used:
-            archive = history / f"{day}.inbox.md"
-            earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
-            writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
-            writes[home / "inbox.md"] = waiting
-        fresh: list[dict] = []
-        announce = config["achievements"]["announce"]
-        if config["achievements"]["enabled"]:
-            earned, fresh = newly_earned(history, measure(log, config, now.date()), day)
-            if fresh:
-                writes[history / "achievements.json"] = json.dumps(earned, indent=2) + "\n"
-                if announce == "heads-up":
-                    private_dir(home)
-                    writes[home / "inbox.md"] = waiting + "".join(
-                        f"- {day} Achievement unlocked: {achievement['name']}. {achievement['line']}\n" for achievement in fresh)
-        write_together(writes)
+    private_dir(home)
+    with holding(home):                                         # a note added from here on waits for the lock
+        notes = waiting_notes(home)
+        used = notes_used(notes, args.notes)                        # refused here, nothing has been created yet
+        history = history_dir(home, config)
+        private_dir(history)
+        with holding(history):
+            target = history / f"{day}.md"
+            if target.exists() and not args.replace:
+                raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
+            themed_target = history / f"{day}.themed.md"
+            counts = section_counts(text, config)
+            shipped_label, blocked_label = role_labels(config)
+            entry = {"date": day, "saved_at": stamp(now), "sections": counts,
+                     "shipped": counts.get(shipped_label, 0), "blocked": counts.get(blocked_label, 0) if blocked_label else None,
+                     "theme": args.theme or None, "roll": args.roll, "occasion": args.occasion or None}
+            log = [past for past in read_log(history) if past["date"] != day] + [entry]
+            ended = lambda body: body if body.endswith("\n") else body + "\n"
+            writes: dict[Path, str | None] = {
+                target: ended(text),
+                themed_target: ended(themed_text) if themed_text is not None else None,     # None: a plain status replaces a themed one
+                history / "log.json": json.dumps(sorted(log, key=lambda past: past["saved_at"]), indent=2) + "\n",
+            }
+            waiting = "".join(f"{line}\n" for note_id, line in notes if note_id not in used)
+            if used:
+                archive = history / f"{day}.inbox.md"
+                earlier = archive.read_text(encoding="utf-8") if archive.is_file() else ""
+                writes[archive] = earlier + "".join(f"{line}\n" for note_id, line in notes if note_id in used)
+                writes[home / "inbox.md"] = waiting
+            fresh: list[dict] = []
+            announce = config["achievements"]["announce"]
+            if config["achievements"]["enabled"]:
+                earned, fresh = newly_earned(history, measure(log, config, now.date()), day)
+                if fresh:
+                    writes[history / "achievements.json"] = json.dumps(earned, indent=2) + "\n"
+                    if announce == "heads-up":
+                        writes[home / "inbox.md"] = waiting + "".join(
+                            f"- {day} Achievement unlocked: {achievement['name']}. {achievement['line']}\n" for achievement in fresh)
+            write_together(writes)
     print(f"saved {target}")
     if themed_text is not None:
         print(f"saved {themed_target}")

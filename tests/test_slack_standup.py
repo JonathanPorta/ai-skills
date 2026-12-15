@@ -1377,6 +1377,71 @@ class StandupTests(unittest.TestCase):
         self.assertIn("achievement=First of many", out)
         self.assertEqual([line for _, line in self.notes()], ["- 2026-01-06 Achievement unlocked: First of many. Filed a first status."])
 
+    def held(self, folder, *args, wait=0.8):
+        """Run a command while this test holds the folder's lock; say whether it had to wait for it."""
+        import fcntl
+        import time
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = os.open(folder, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        process = subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), *args], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        try:
+            time.sleep(wait)
+            waited = process.poll() is None
+        finally:
+            os.close(handle)                                                  # releases the lock
+        out, err = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 0, out + err)
+        return waited
+
+    def test_every_writer_of_the_notes_and_the_state_waits_its_turn(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        good = self.draft(GOOD)
+        self.assertTrue(self.held(self.home, "note", "baked cookies"))
+        self.assertTrue(self.held(self.home, "campaign", "start", "pirate"))
+        self.assertTrue(self.held(self.home, "poll"))
+        self.assertTrue(self.held(self.home, "roll", good, "--pick", "1"))
+        self.assertTrue(self.held(self.home, "save", good, "--notes", "none", "--now", "2026-01-05T22:00:00Z"))
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["campaign"]["theme"], state["poll"]), ("pirate", None))
+
+    def test_notes_and_achievements_written_at_the_same_moment_all_survive(self):
+        self.configure(achievements={"announce": "heads-up"})
+        good = self.draft(GOOD)
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        command = [sys.executable, str(SCRIPT), "--home", str(self.home)]
+        self.success("note", "already waiting")
+        running = [subprocess.Popen([*command, "note", f"note number {number}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=environment) for number in range(6)]
+        running.append(subprocess.Popen([*command, "save", good, "--notes", "none", "--now", "2026-01-05T22:00:00Z"], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment))
+        running += [subprocess.Popen([*command, "note", f"note number {number}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, env=environment) for number in range(6, 12)]
+        for process in running:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, out + err)
+        lines = [line for _, line in self.notes()]
+        self.assertEqual(sum("note number" in line for line in lines), 12, lines)
+        self.assertEqual(sum("already waiting" in line for line in lines), 1)
+        self.assertEqual(sum("Achievement unlocked: First of many" in line for line in lines), 1)
+
+    def test_a_campaign_and_a_poll_started_at_the_same_moment_both_stick(self):
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        command = [sys.executable, str(SCRIPT), "--home", str(self.home)]
+        for attempt in range(5):
+            shutil.rmtree(self.home, True)
+            pair = [subprocess.Popen([*command, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                    for args in (("campaign", "start", "noir", "--now", "2026-01-07T12:00:00Z"), ("poll", "--now", "2026-01-07T12:00:00Z"))]
+            for process in pair:
+                out, err = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 0, out + err)
+            state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["campaign"]["theme"], "noir", attempt)
+            self.assertEqual(len(state["poll"]["options"]), 3, attempt)
+
     def test_dice_achievements_need_the_roll_on_record(self):
         plain = self.draft(GOOD, "plain.md")
         themed_text = GOOD

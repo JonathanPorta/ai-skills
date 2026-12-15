@@ -29,6 +29,10 @@ files in it mode 600: notes and statuses are yours alone.
     achievements.json    achievements earned, each with its date
 ```
 
+Commands that change the notes or `state.json` take turns: each holds the status
+home while it reads and rewrites, so a note added during a save, or a poll
+started beside a campaign, is not lost. A save also holds the history folder.
+
 The reporting window starts from the latest entry in `log.json`. The item counts
 are kept so that streaks and achievements are worked out without re-reading old
 statuses.

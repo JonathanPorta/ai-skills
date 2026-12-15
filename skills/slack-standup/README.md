@@ -101,6 +101,6 @@ names it must not touch, a save that fails part-way leaving the earlier record i
 occasion windows (fixed dates, nth weekdays, spans, countdowns, overlapping occurrences, days that never happen), festive headings,
 the settings merge (a bad fragment changes nothing),
 campaigns across a weekend and from a day off, the team poll on a serious day,
-streaks that survive a renamed section, achievements earned once and announced as configured,
+streaks that survive a renamed section, notes and state written at the same moment, achievements earned once and announced as configured,
 and that the shipped examples pass their own check.
 They verify form. Whether a status is true is judged against its sources.
