@@ -295,7 +295,7 @@ class StandupTests(unittest.TestCase):
         changed = self.draft(GOOD + "- Late addition.\n", "late.md")
         self.success("save", changed, "--replace", "--now", "2026-01-05T23:00:00Z")
         log = json.loads((self.home / "history" / "log.json").read_text(encoding="utf-8"))
-        self.assertEqual(log, [{"date": "2026-01-05", "saved_at": "2026-01-05T23:00:00Z", "theme": None, "roll": None,
+        self.assertEqual(log, [{"date": "2026-01-05", "saved_at": "2026-01-05T23:00:00Z", "theme": None, "roll": None, "occasion": None,
                                 "sections": {"Shipped": 1, "WIP'd": 1, "Blocked": 1, "Heads Up": 2}}])
         self.assertIn("Late addition", self.success("last").stdout)
 
@@ -1084,7 +1084,7 @@ class StandupTests(unittest.TestCase):
         for label, line in self.themed("telegram").items():
             themed_text = themed_text.replace(f"*{label}*", line)
         themed = self.draft(themed_text, "themed.md")
-        self.rejected("save", plain, "--themed", themed, pattern=r"needs both --themed FILE and --theme ID", status=2)
+        self.rejected("save", plain, "--themed", themed, pattern=r"needs --themed FILE with --theme ID or --occasion ID", status=2)
         broken = self.draft(themed_text.replace("14:20", "two"), "broken.md")
         self.rejected("save", plain, "--themed", broken, "--theme", "telegram", pattern=r"lost the number 14", status=1)
         self.assertFalse((self.home / "history").exists())
@@ -1175,6 +1175,246 @@ class StandupTests(unittest.TestCase):
         self.assertEqual(self.success("hints").stdout, "")
         self.configure(hints="no")
         self.rejected("hints", pattern=r"'hints' must be true or false", status=2)
+
+    # ------------------------------------------------------------ occasions and setup
+
+    def occasions(self, now, *extra):
+        out = self.success("occasions", "--now", now, *extra).stdout
+        blocks = [dict(line.split("=", 1) for line in block.strip().splitlines() if "=" in line) for block in out.split("--\n")]
+        return blocks[0], {block["occasion"]: block for block in blocks[1:]}
+
+    def test_a_dated_occasion_is_on_only_inside_its_window(self):
+        self.assertEqual(self.occasions("2026-10-23T12:00:00Z")[1], {})
+        head, on = self.occasions("2026-10-24T12:00:00Z")
+        self.assertEqual((head["apply"], head["active"]), ("offer", "1"))
+        self.assertEqual((on["halloween"]["when"], on["halloween"]["countdown"]), ("in 7 days", "Halloween: 7 days to go"))
+        self.assertEqual(self.occasions("2026-10-30T12:00:00Z")[1]["halloween"]["when"], "tomorrow")
+        day = self.occasions("2026-10-31T12:00:00Z")[1]["halloween"]
+        self.assertEqual((day["when"], day["countdown"], day["date"]), ("today", "Halloween is today", "2026-10-31"))
+        self.assertEqual(self.occasions("2026-11-01T12:00:00Z")[1], {})
+
+    def test_occasions_worked_out_by_rule(self):
+        self.assertIn("friday-the-13th", self.occasions("2026-11-13T12:00:00Z")[1])        # a Friday
+        self.assertNotIn("friday-the-13th", self.occasions("2026-12-13T12:00:00Z")[1])     # a Sunday
+        self.assertEqual(self.occasions("2026-11-23T12:00:00Z")[1], {})                    # opt-in, not on by default
+        self.configure(occasions={"enabled": ["thanksgiving-us"]})
+        self.assertEqual(self.occasions("2026-11-23T12:00:00Z")[1]["thanksgiving-us"]["date"], "2026-11-26")   # fourth Thursday
+        self.assertEqual(self.occasions("2027-11-25T12:00:00Z")[1]["thanksgiving-us"]["when"], "today")
+        after = self.occasions("2027-01-02T12:00:00Z")[1]["new-year"]
+        self.assertEqual(after["when"], "yesterday")
+
+    def test_when_two_occurrences_are_near_the_one_coming_up_is_reported(self):
+        wide = {"id": "friday-13-wide", "name": "Friday the 13th", "when": {"weekday_day": {"weekday": 5, "day": 13}},
+                "lead_days": 14, "after_days": 14, "countdown": True}
+        self.configure(occasions={"custom": [wide], "disabled": ["friday-the-13th"]})
+        told = lambda now: self.occasions(now)[1]["friday-13-wide"]                 # Fridays: 2026-02-13 and 2026-03-13
+        self.assertEqual(told("2026-02-26T12:00:00Z")["when"], "13 days ago")      # only February's is near
+        both = told("2026-02-27T12:00:00Z")                                        # February's afterglow and March's lead
+        self.assertEqual((both["when"], both["countdown"], both["date"]), ("in 14 days", "Friday the 13th: 14 days to go", "2026-03-13"))
+        self.assertEqual(told("2026-02-28T12:00:00Z")["when"], "in 13 days")
+        self.assertEqual(told("2026-03-13T12:00:00Z")["when"], "today")
+        self.assertEqual(self.occasions("2027-01-03T12:00:00Z")[1]["new-year"]["when"], "2 days ago")   # an afterglow with nothing coming
+
+    def test_a_day_that_never_happens_is_refused(self):
+        def merge(when):
+            fragment = self.tmp / "fragment.json"
+            fragment.write_text(json.dumps({"occasions": {"custom": [{"id": "odd-day", "name": "Odd day", "when": when}]}}), encoding="utf-8")
+            return self.run_cli("configure", "--merge", str(fragment))
+        self.success("configure", "--merge", self.draft('{"max_bullets": 9}', "start.json"))
+        settings = self.home / "config.json"
+        before = settings.read_text(encoding="utf-8")
+        for when, pattern in (({"month": 4, "day": 31}, r"April has no day 31"), ({"month": 2, "day": 30}, r"February has no day 30")):
+            with self.subTest(when=when):
+                result = merge(when)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertRegex(result.stderr, pattern)
+                self.assertEqual(settings.read_text(encoding="utf-8"), before)
+        self.assertEqual(merge({"month": 2, "day": 29}).returncode, 0)
+        self.assertEqual(self.occasions("2028-02-29T12:00:00Z")[1]["odd-day"]["when"], "today")
+
+    def test_an_occasion_can_suggest_a_theme(self):
+        pirate = self.occasions("2026-09-19T12:00:00Z")[1]["talk-like-a-pirate-day"]
+        self.assertEqual(pirate["theme"], "pirate")
+
+    def test_the_users_own_occasions(self):
+        cup = {"id": "world-cup", "name": "World Cup", "when": {"from": "2027-06-24", "to": "2027-07-25"}, "lead_days": 3,
+               "countdown": True, "emoji": [":soccer:", ":trophy:"], "flavor": "One football reference."}
+        launch = {"id": "game-launch", "name": "Game launch", "when": {"date": "2027-03-02"}, "lead_days": 14, "countdown": True}
+        self.configure(occasions={"custom": [cup, launch], "disabled": ["pi-day"]})
+        before = self.occasions("2027-06-22T12:00:00Z")[1]["world-cup"]
+        self.assertEqual((before["when"], before["countdown"]), ("in 2 days", "World Cup: 2 days to go"))
+        during = self.occasions("2027-06-25T12:00:00Z")[1]["world-cup"]
+        self.assertEqual((during["when"], during["countdown"], during["date"]), ("day 2 of 32", "World Cup: day 2 of 32", "2027-06-24 to 2027-07-25"))
+        self.assertEqual(self.occasions("2027-07-26T12:00:00Z")[1], {})
+        soon = self.occasions("2027-02-18T12:00:00Z")[1]["game-launch"]
+        self.assertEqual(soon["countdown"], "Game launch: 12 days to go")
+        self.assertNotIn("emoji", soon)
+        self.assertEqual(self.occasions("2027-03-14T12:00:00Z")[1], {})                    # pi-day switched off
+        listing = self.success("occasions", "--all", "--now", "2027-06-25T12:00:00Z").stdout
+        self.assertIn("world-cup\ton\tWorld Cup\tday 2 of 32", listing)
+        self.assertIn("pi-day\toff\tPi Day", listing)
+        self.assertIn("winter-holidays\toff", listing)
+
+    def test_occasions_can_be_switched_off_altogether(self):
+        self.configure(occasions={"apply": "off"})
+        head, on = self.occasions("2026-10-31T12:00:00Z")
+        self.assertEqual((head["active"], on), ("0", {}))
+        self.assertNotIn("make it festive", self.success("hints", "--now", "2026-10-31T12:00:00Z").stdout)
+
+    def test_a_festive_status_carries_the_occasions_emoji_and_passes(self):
+        out = self.success("headings", "--occasion", "halloween", "--seed", "fixed").stdout.splitlines()
+        lines = dict(line.split("\t", 1) for line in out if "\t" in line)
+        allowed = {":jack_o_lantern:", ":ghost:", ":bat:", ":spider_web:"}
+        self.assertEqual(list(lines), ["Shipped", "WIP'd", "Blocked", "Heads Up"])
+        self.assertTrue(all(line.split(" ")[0] in allowed and line.endswith(f"*{label}*") for label, line in lines.items()))
+        festive = GOOD
+        for label, line in lines.items():
+            festive = festive.replace(f"*{label}*", line)
+        festive = festive.replace("- Out Friday 01-09.", "- Out Friday 01-09.\n- Halloween: 4 days to go")
+        plain = self.draft(GOOD, "plain.md")
+        path = self.draft(festive, "festive.md")
+        self.success("lint", path, "--occasion", "halloween", "--plain", plain)
+        self.lint_fails(festive, r"emoji are switched off")
+        two = self.draft(festive.replace("- Halloween: 4 days to go", "- Halloween: 4 days to go\n- And 13 ghosts."), "two.md")
+        self.rejected("lint", two, "--occasion", "halloween", "--plain", plain, pattern=r"has 2 more lines than the plain one", status=1)
+        # a day with nothing under Heads Up: the countdown may open that section, and nothing else may
+        quiet_day = self.draft("*Shipped*\n- Fixed the build. Merged 14:20 UTC.\n", "quiet-day.md")
+        opened = f"{lines['Shipped']}\n- Fixed the build. Merged 14:20 UTC.\n{lines['Heads Up']}\n- Halloween: 4 days to go\n"
+        self.success("lint", self.draft(opened, "opened.md"), "--occasion", "halloween", "--plain", quiet_day)
+        self.success("save", quiet_day, "--themed", self.draft(opened, "opened.md"), "--occasion", "halloween", "--now", "2026-10-27T22:00:00Z")
+        second = self.draft(opened + "- And 13 ghosts.\n", "second.md")
+        self.rejected("lint", second, "--occasion", "halloween", "--plain", quiet_day, pattern=r"has 2 more lines than the plain one", status=1)
+        other = self.draft(f"{lines['Shipped']}\n- Fixed the build. Merged 14:20 UTC.\n{lines['Blocked']}\n- Halloween: 4 days to go\n", "other.md")
+        self.rejected("lint", other, "--occasion", "halloween", "--plain", quiet_day, pattern=r"has a section the plain one does not: Blocked", status=1)
+        both = self.success("headings", "--theme", "pirate", "--occasion", "halloween", "--seed", "fixed").stdout
+        self.assertIn("theme=pirate", both)
+        self.assertIn("occasion=halloween", both)
+        self.assertIn("*Plunder Aboard*", both)
+        self.configure(occasions={"emoji": False})
+        plain_heads = self.success("headings", "--occasion", "halloween", "--seed", "fixed").stdout
+        self.assertIn("Shipped\t*Shipped*", plain_heads)
+
+    def test_a_festive_status_is_saved_with_its_occasion(self):
+        plain = self.draft(GOOD, "plain.md")
+        out = self.success("headings", "--occasion", "halloween", "--seed", "fixed").stdout.splitlines()
+        festive = GOOD
+        for label, line in (line.split("\t", 1) for line in out if "\t" in line):
+            festive = festive.replace(f"*{label}*", line)
+        path = self.draft(festive, "festive.md")
+        self.rejected("save", plain, "--themed", path, pattern=r"needs --themed FILE with --theme ID or --occasion ID", status=2)
+        self.configure(themes={"nudge_after": 1})
+        self.success("save", plain, "--now", "2026-10-26T22:00:00Z")
+        self.assertEqual(self.facts("window", "--now", "2026-10-27T15:00:00Z")["nudge"], "yes")
+        self.success("save", plain, "--themed", path, "--occasion", "halloween", "--now", "2026-10-27T22:00:00Z")
+        entry = json.loads((self.home / "history" / "log.json").read_text(encoding="utf-8"))[-1]
+        self.assertEqual((entry["occasion"], entry["theme"]), ("halloween", None))
+        self.assertEqual(self.facts("window", "--now", "2026-10-28T15:00:00Z")["nudge"], "no")
+
+    def test_hints_offer_what_is_on_and_the_setup_until_it_is_done(self):
+        quiet = self.success("hints", "--now", "2026-08-11T12:00:00Z").stdout
+        self.assertNotIn("make it festive", quiet)
+        self.assertIn('"set me up"', quiet)
+        festive = self.success("hints", "--now", "2026-10-28T12:00:00Z").stdout
+        self.assertIn('"make it festive" for Halloween (in 3 days)', festive)
+        self.assertNotIn("make it festive", self.success("hints", "--theme", "pirate", "--now", "2026-10-28T12:00:00Z").stdout)
+        self.configure(setup_done=True)
+        self.assertNotIn('"set me up"', self.success("hints", "--now", "2026-08-11T12:00:00Z").stdout)
+
+    def test_configure_merges_checked_settings_and_leaves_the_rest_alone(self):
+        self.configure(banned_phrases=["ready to merge"], emoji={"mode": "sometimes", "chance": 30}, themes={"disabled": ["pig-latin"]})
+        fragment = self.tmp / "fragment.json"
+        fragment.write_text(json.dumps({
+            "setup_done": True,
+            "emoji": {"chance": 60},
+            "themes": {"intensity": "seasoned"},
+            "occasions": {"enabled": ["winter-holidays"], "custom": [{"id": "league-final", "name": "League final", "when": {"date": "2027-05-30"}, "lead_days": 7, "countdown": True}]},
+        }), encoding="utf-8")
+        result = self.success("configure", "--merge", str(fragment))
+        self.assertIn("emoji, occasions, setup_done, themes", result.stdout)
+        saved = json.loads((self.home / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["banned_phrases"], ["ready to merge"])
+        self.assertEqual(saved["emoji"], {"mode": "sometimes", "chance": 60})
+        self.assertEqual(saved["themes"], {"disabled": ["pig-latin"], "intensity": "seasoned"})
+        setup = self.facts("setup", "--now", "2027-05-25T12:00:00Z")
+        self.assertEqual((setup["setup_done"], setup["emoji"], setup["active_today"]), ("yes", "sometimes (60% of statuses)", "league-final"))
+        self.assertIn("winter-holidays", setup["occasions_on"])
+        before = (self.home / "config.json").read_text(encoding="utf-8")
+        fragment.write_text(json.dumps({"emoji": {"chance": 500}, "setup_done": False}), encoding="utf-8")
+        self.rejected("configure", "--merge", str(fragment), pattern=r"from 0 to 100", status=2)
+        self.assertEqual((self.home / "config.json").read_text(encoding="utf-8"), before)      # a bad fragment changes nothing
+        fragment.write_text(json.dumps({"banned_phrases": None}), encoding="utf-8")
+        self.success("configure", "--merge", str(fragment))
+        self.assertNotIn("banned_phrases", json.loads((self.home / "config.json").read_text(encoding="utf-8")))
+        fragment.write_text("[1, 2]", encoding="utf-8")
+        self.rejected("configure", "--merge", str(fragment), pattern=r"must hold one JSON object", status=2)
+
+    def test_configure_removes_a_nested_null_even_when_its_parent_is_new(self):
+        fragment = self.draft('{"emoji": {"mode": "always", "chance": null}, "themes": {"nudge_after": null}}', "nulls.json")
+        self.success("configure", "--merge", fragment)                              # a fresh home: neither object existed
+        saved = json.loads((self.home / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"emoji": {"mode": "always"}, "themes": {}})
+
+    def test_a_duck_surge_respects_the_emoji_opt_out(self):
+        self.configure(themes={"emoji": False})
+        plain_headings = self.themed("pirate", "--surge", "ducks")
+        self.assertEqual(list(plain_headings.values()), ["*Plunder Aboard*", "*On the Horizon*", "*Becalmed*", "*Scuttlebutt*"])
+        self.success("lint", self.draft(self.status_from(plain_headings), "no-ducks.md"), "--theme", "pirate", "--surge", "ducks")
+
+    def test_configure_creates_the_settings_file_when_there_is_none(self):
+        fragment = self.tmp / "fragment.json"
+        fragment.write_text(json.dumps({"emoji": {"mode": "always"}}), encoding="utf-8")
+        self.success("configure", "--merge", str(fragment))
+        self.assertEqual(self.headings("--seed", "x")[0]["emoji"], "yes")
+
+    def test_bad_occasion_settings_are_reported_without_a_traceback(self):
+        good = {"id": "league-final", "name": "League final", "when": {"date": "2027-05-30"}}
+        cases = (
+            ({"apply": "always"}, r"occasions 'apply' must be offer, auto or off"),
+            ({"emoji": 1}, r"occasions 'emoji' must be true or false"),
+            ({"enabled": ["no-such-day"]}, r"'no-such-day', which is not an occasion"),
+            ({"volume": 11}, r"unknown occasions setting 'volume'"),
+            ({"custom": [dict(good, id="League Final")]}, r"needs an 'id' in kebab-case"),
+            ({"custom": [dict(good, name="")]}, r"needs a non-empty 'name'"),
+            ({"custom": [dict(good, when={"date": "May 30"})]}, r"must be a date like"),
+            ({"custom": [dict(good, when={"from": "2027-06-02", "to": "2027-06-01"})]}, r"'from' is after 'to'"),
+            ({"custom": [dict(good, when={"month": 13, "day": 1})]}, r"not one of the five forms"),
+            ({"custom": [dict(good, when={"nth_weekday": {"month": 11, "weekday": 8, "n": 4}})]}, r"not one of the five forms"),
+            ({"custom": [dict(good, when={})]}, r"'when' must say when it is"),
+            ({"custom": [dict(good, lead_days=-1)]}, r"'lead_days' must be a whole number of days"),
+            ({"custom": [dict(good, emoji=["ball"])]}, r"'emoji' must be a list of emoji"),
+            ({"custom": [dict(good, theme="disco")]}, r"'disco', which is not a theme"),
+            ({"custom": [dict(good, colour="blue")]}, r"unknown key 'colour'"),
+        )
+        for settings, pattern in cases:
+            with self.subTest(settings=settings):
+                self.configure(occasions=settings)
+                self.rejected("occasions", pattern=pattern, status=2)
+        self.configure(setup_done="yes")
+        self.rejected("setup", pattern=r"'setup_done' must be true or false", status=2)
+
+    def test_every_built_in_occasion_is_well_formed(self):
+        pack = json.loads((SKILL / "assets" / "occasions.json").read_text(encoding="utf-8"))["occasions"]
+        self.assertEqual(len({occasion["id"] for occasion in pack}), len(pack))
+        self.configure(occasions={"custom": [{key: value for key, value in occasion.items()} for occasion in pack]})
+        listing = self.success("occasions", "--all", "--now", "2026-08-11T12:00:00Z").stdout.splitlines()
+        self.assertEqual(len(listing), len(pack))
+        for occasion in pack:
+            self.assertTrue(occasion.get("flavor"), occasion["id"])
+
+    def test_documented_settings_examples_are_accepted(self):
+        """Every JSON example in the references must merge into a fresh settings file."""
+        checked = 0
+        for name in ("references/themes.md", "references/occasions.md", "references/setup-interview.md"):
+            blocks = (SKILL / name).read_text(encoding="utf-8").split("```json\n")[1:]
+            for index, block in enumerate(blocks):
+                body = block.split("```", 1)[0].strip()
+                fragment = self.tmp / f"doc-{checked}.json"
+                fragment.write_text(body if body.startswith("{") else "{" + body + "}", encoding="utf-8")
+                shutil.rmtree(self.home, True)
+                result = self.run_cli("configure", "--merge", str(fragment))
+                self.assertEqual(result.returncode, 0, f"{name} example {index + 1}: {result.stderr}")
+                checked += 1
+        self.assertGreaterEqual(checked, 5)
 
     # ------------------------------------------------------------ the skill stays generic
 

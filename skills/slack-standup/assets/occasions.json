@@ -1,0 +1,93 @@
+{
+  "_about": "Built-in occasions, all worked out by rule so they never go stale. 'default' says whether one is on without the user asking; the rest are opt-in through occasions.enabled in config.json. Anything with a date that moves (a tournament, a release, a festival on a lunar calendar) is the user's to add under occasions.custom.",
+  "occasions": [
+    {
+      "id": "new-year",
+      "name": "New Year",
+      "when": {"month": 1, "day": 1},
+      "lead_days": 1,
+      "after_days": 2,
+      "default": true,
+      "emoji": [":tada:", ":sparkles:", ":fireworks:"],
+      "flavor": "One line may nod to a fresh start: a first merge of the year, a resolution kept."
+    },
+    {
+      "id": "valentines-day",
+      "name": "Valentine's Day",
+      "when": {"month": 2, "day": 14},
+      "default": false,
+      "emoji": [":heart:", ":love_letter:"],
+      "flavor": "One line may be fond of something that deserves it: a reviewer, a green build."
+    },
+    {
+      "id": "pi-day",
+      "name": "Pi Day",
+      "when": {"month": 3, "day": 14},
+      "default": true,
+      "emoji": [":pie:"],
+      "flavor": "One line may mention pie, or round something to 3.14 where no real number is involved."
+    },
+    {
+      "id": "april-fools",
+      "name": "April Fools' Day",
+      "when": {"month": 4, "day": 1},
+      "default": true,
+      "emoji": [],
+      "flavor": "The joke is that there is none: the status is completely plain, and the closing bullet may say that no jokes were made today."
+    },
+    {
+      "id": "star-wars-day",
+      "name": "Star Wars Day",
+      "when": {"month": 5, "day": 4},
+      "default": true,
+      "emoji": [":star2:", ":milky_way:", ":rocket:"],
+      "flavor": "One line may borrow a famous phrase from a galaxy far away. No spoilers for anything recent."
+    },
+    {
+      "id": "talk-like-a-pirate-day",
+      "name": "Talk Like a Pirate Day",
+      "when": {"month": 9, "day": 19},
+      "default": true,
+      "emoji": [":pirate_flag:", ":anchor:"],
+      "theme": "pirate",
+      "flavor": "The pirate theme is the obvious choice today. Suggest it instead of a roll."
+    },
+    {
+      "id": "halloween",
+      "name": "Halloween",
+      "when": {"month": 10, "day": 31},
+      "lead_days": 7,
+      "default": true,
+      "countdown": true,
+      "emoji": [":jack_o_lantern:", ":ghost:", ":bat:", ":spider_web:"],
+      "flavor": "One line may be spooky: a haunted test, a bug risen from the dead, a ticket nobody dares open."
+    },
+    {
+      "id": "thanksgiving-us",
+      "name": "Thanksgiving (US)",
+      "when": {"nth_weekday": {"month": 11, "weekday": 4, "n": 4}},
+      "lead_days": 3,
+      "default": false,
+      "emoji": [":turkey:", ":maple_leaf:", ":pie:"],
+      "flavor": "One line may give thanks to someone by name for something they really did this week."
+    },
+    {
+      "id": "winter-holidays",
+      "name": "Winter holidays",
+      "when": {"month": 12, "day": 25},
+      "lead_days": 7,
+      "after_days": 1,
+      "default": false,
+      "emoji": [":snowflake:", ":christmas_tree:", ":gift:", ":snowman:"],
+      "flavor": "One line may be wintry and warm. Keep it about the season, so it fits whatever a reader celebrates."
+    },
+    {
+      "id": "friday-the-13th",
+      "name": "Friday the 13th",
+      "when": {"weekday_day": {"weekday": 5, "day": 13}},
+      "default": true,
+      "emoji": [":black_cat:", ":ladder:"],
+      "flavor": "One line may be superstitious about deploying today."
+    }
+  ]
+}

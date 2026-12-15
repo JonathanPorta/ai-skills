@@ -38,5 +38,14 @@
     "advantage_section": "",
     "disabled": [],
     "custom": []
-  }
+  },
+  "occasions": {
+    "_about": "A light festive touch while something is on. 'enabled' switches on the opt-in built-ins; 'custom' holds your own; see references/occasions.md.",
+    "apply": "offer",
+    "emoji": true,
+    "enabled": [],
+    "disabled": [],
+    "custom": []
+  },
+  "setup_done": false
 }

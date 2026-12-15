@@ -149,6 +149,31 @@ either. In short:
 - **Not on a serious day.** `roll` declines when the status mentions an incident
   or an outage. Do not offer a theme then.
 
+## Occasions
+
+`python3 "$STANDUP" occasions` prints what is on today: a holiday, a tournament,
+a countdown to a release. Read [occasions](references/occasions.md) before acting
+on one. In short:
+
+- **Offer, by default.** When something is on, the hints under the draft say so.
+  Make the status festive only when the user asks ("make it festive"), unless
+  their settings say `auto`.
+- **Light.** Emoji on the headings from `headings --occasion ID`, one line with a
+  nod to the occasion, and its countdown line under Heads Up, word for word as
+  `occasions` printed it. Nothing else changes, and a Blocked item is never the joke.
+- **Plain twin, again.** `lint FESTIVE_FILE --occasion ID --plain PLAIN_FILE`,
+  both files handed over, `save PLAIN_FILE --themed FESTIVE_FILE --occasion ID`.
+- **Dates are facts.** Add the user's own occasions only with dates they confirmed.
+
+## Setting someone up
+
+When the user says "set me up", or asks to make the skill theirs, run the
+[setup interview](references/setup-interview.md): a few questions about the
+sports, games and holidays they and their team share and how silly a status
+should get, written into their settings with
+`python3 "$STANDUP" configure --merge FILE`. Never in the middle of a status
+they are trying to post.
+
 ## Lines
 
 One bullet per item, starting `- `. One level of nesting (four spaces) is allowed
