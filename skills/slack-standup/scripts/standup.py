@@ -889,14 +889,14 @@ def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]
             continue
         if line.lstrip(" ").startswith("- ") or line.startswith(" "):
             if sections:
-                sections[-1][1].append(undressed(line))
+                sections[-1][1].append(line)
             continue
         label = heading_label(line, config)[0]
         said = ""
         if label is not None:
             styled = template.format(label)
             said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2) or ""
-        sections.append((labels.index(label) if label is not None else None, [undressed(said)]))
+        sections.append((labels.index(label) if label is not None else None, [said]))
     return sections
 
 
@@ -918,8 +918,12 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
     if any(which is None for which, _ in plain_sections + themed_sections):
         return problems + ["a heading is not one of the sections, so the two statuses cannot be compared"]
     theirs = dict(themed_sections)
-    if len(theirs) != len(themed_sections) or [w for w, _ in themed_sections] != sorted(theirs):
-        return problems + ["the themed status repeats a section or has its sections out of order"]
+    ours = dict(plain_sections)
+    if len(theirs) != len(themed_sections) or len(ours) != len(plain_sections):
+        return problems + ["a status repeats a section, so the two cannot be compared"]
+    # The order is the plain status's own: extra sections may come in any order, as the ordinary check allows.
+    if [w for w, _ in themed_sections if w in ours] != [w for w, _ in plain_sections if w in theirs]:
+        return problems + ["the themed status has its sections in a different order from the plain one"]
     added = 0
     for which, lines in themed_sections:
         if which not in dict(plain_sections):
@@ -941,7 +945,7 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
             continue
         added += len(extra)
         for plain_line, themed_line in zip(lines, kept):     # line by line, in order: two items may not trade facts
-            was, now = facts_of(plain_line, style), facts_of(themed_line, style)
+            was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
