@@ -470,19 +470,31 @@ def write_together(writes: dict[Path, str | None]) -> None:
                 pass
 
 
+HELD: set[tuple[int, int]] = set()                            # folders this process holds now, by (device, inode)
+
+
 @contextlib.contextmanager
 def holding(folder: Path):
     """Hold a folder while something in it is read and then rewritten, so two commands cannot each write from the
     same reading and lose the other's change. The history folder is held for a save; the status home is held for
-    the notes and for state.json. Where both are needed the home is taken first."""
+    the notes and for state.json. Where both are needed the home is taken first. A folder this process already
+    holds, by any path or symlink, is not taken twice: that would wait on itself."""
     if fcntl is None:                                         # no advisory locks on this platform
         yield
         return
     handle = os.open(folder, os.O_RDONLY)
+    info = os.fstat(handle)
+    key = (info.st_dev, info.st_ino)
+    if key in HELD:                                           # nested: the outer hold stays and releases it
+        os.close(handle)
+        yield
+        return
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
+        HELD.add(key)
         yield
     finally:
+        HELD.discard(key)
         os.close(handle)                                      # closing releases the lock
 
 

@@ -1492,6 +1492,24 @@ class StandupTests(unittest.TestCase):
         state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(",".join(state["poll"]["options"]), later["options"])
 
+    def test_a_save_with_history_in_the_status_home_does_not_wait_on_itself(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        good = self.draft(GOOD)
+        link = self.tmp / "home-link"
+        (self.tmp / "elsewhere").mkdir()
+        for index, (where, name) in enumerate(((self.home, "same path"), (link, "symlink"), (self.tmp / "elsewhere", "separate folder"))):
+            with self.subTest(name):
+                self.configure(history=str(where))
+                if not link.exists():
+                    link.symlink_to(self.home)
+                self.success("save", good, "--notes", "all", "--date", f"2026-01-{index + 5:02d}", "--now", f"2026-01-{index + 5:02d}T22:00:00Z")
+                self.assertTrue((Path(where) / f"2026-01-{index + 5:02d}.md").is_file())
+                self.success("note", f"after the {name} save")                    # the home lock was let go
+        lines = [line for _, line in self.notes()]                              # each save used the note before it
+        self.assertEqual(len(lines), 1)
+        self.assertIn("after the separate folder save", lines[0])
+
     def test_notes_and_achievements_written_at_the_same_moment_all_survive(self):
         self.configure(achievements={"announce": "heads-up"})
         good = self.draft(GOOD)
