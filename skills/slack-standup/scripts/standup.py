@@ -687,6 +687,9 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
             was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
             problems += [f"the themed status lost the link {text} ({url}) under {name}" for text, url in was[0] - now[0] - lost]   # moved, not gone
             problems += [f"the themed status has a link the plain one does not, under {name}: {text} ({url})" for text, url in now[0] - was[0] - gained]
+            order = [NUMBER.findall(visible(undressed(one), style)) for one in (plain_line, themed_line)]
+            if was[1] == now[1] and order[0] != order[1]:        # the same numbers, so any change is a swap of what they describe
+                problems.append(f"the themed status changed the order of the numbers under {name}: {', '.join(order[0])} became {', '.join(order[1])}")
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]

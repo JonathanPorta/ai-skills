@@ -748,6 +748,18 @@ class StandupTests(unittest.TestCase):
         result = self.rejected("lint", recoded, "--theme", "telegram", "--plain", plain, status=1)
         self.assertIn("lost `:foo:` under Shipped", result.stdout)
 
+    def test_an_item_keeps_its_numbers_in_the_order_the_plain_item_has_them(self):
+        plain = self.draft("*Shipped*\n- Latency 3 ms; errors 7.\n", "plain.md")
+        lines = self.themed("telegram")
+        same = f"{lines['Shipped']}\n- Latency 3 ms; errors 7.\n"
+        self.success("lint", self.draft(same, "same.md"), "--theme", "telegram", "--plain", plain)
+        reworded = self.draft(f"{lines['Shipped']}\n- Latency held at 3 ms, with 7 errors.\n", "ok.md")
+        self.success("lint", reworded, "--theme", "telegram", "--plain", plain)
+        swapped = self.draft(same.replace("3 ms; errors 7", "7 ms; errors 3"), "swapped.md")
+        result = self.rejected("lint", swapped, "--theme", "telegram", "--plain", plain, pattern=r"changed the order of the numbers under Shipped: 3, 7 became 7, 3", status=1)
+        self.assertNotIn("lost the number", result.stdout)
+        self.rejected("save", plain, "--themed", swapped, "--theme", "telegram", pattern=r"changed the order of the numbers under Shipped: 3, 7 became 7, 3", status=1)
+
     def test_extra_sections_keep_their_emoji_and_their_own_order(self):
         self.configure(extra_sections=["Migration", "Build Health"])
         lines = self.themed("telegram")
