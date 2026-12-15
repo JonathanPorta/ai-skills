@@ -785,13 +785,15 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         print(f"reason=the status mentions '{hushed[0]}'; no theme today unless the user insists (--force)")
         return 0
     state = read_state(home)
+    table = roll_table(config)
+    if not table:                                             # said before a reroll is spent on a die with no faces
+        raise Problem("every theme is disabled; there is nothing to roll for")
     if args.reroll:
         def spend(fresh: dict) -> None:                     # checked and spent in the same hold that reads it
             if fresh["inspiration"] < 1:
                 raise Problem("no inspiration banked; a natural 20 earns one")
             fresh["inspiration"] -= 1
         state = change_state(home, spend)
-    table = roll_table(config)
     seed = args.seed or secrets.token_hex(8)
     dice = random.Random(seed)
     counts = section_counts(text, config)
