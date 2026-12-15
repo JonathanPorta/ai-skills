@@ -13,6 +13,7 @@ see how it is put together and write your own.
 |:-:|---|---|
 | <img src="skills/ai-scratch/assets/icon.svg" width="48" height="48" alt=""> | [**ai-scratch**](skills/ai-scratch/) | Gives agents one place for work that belongs to no project: review clones, generated files, and a Git worktree per task, managed by its `wt.sh` helper (`start`, `list`, `finish`, `check`). Cleans up only after you confirm. |
 | <img src="skills/oneoff/assets/icon.svg" width="48" height="48" alt=""> | [**oneoff**](skills/oneoff/) | Drafts anything you will paste yourself (a chat message, an email, a pull request description) into a file in the scratch directory, and hands back one command that copies it. It never sends anything and never touches your clipboard. |
+| <img src="skills/slack-standup/assets/icon.svg" width="48" height="48" alt=""> | [**slack-standup**](skills/slack-standup/) | Drafts your daily standup status from evidence (pull requests, tickets, pages, notes) in four sections: Shipped, WIP'd, Blocked and Heads Up, with every reference a named link. It never posts it. |
 | <img src="skills/recon/assets/icon.svg" width="48" height="48" alt=""> | [**recon**](skills/recon/) | Captures a public website as a research pack, from a one-page summary to a snapshot you can replay in Docker. |
 | <img src="skills/pr-review/assets/icon.svg" width="48" height="48" alt=""> | [**pr-review**](skills/pr-review/) | Reviews a pull request through GitHub's review tool, each comment on its line. Reviewing as you, it leaves the review pending for you to edit and submit. As an automated gate, it submits it. |
 | <img src="skills/tracker/assets/icon.svg" width="48" height="48" alt=""> | [**tracker**](skills/tracker/) | Keeps a project's status as one offline HTML mind map, rebuilt from evidence and delivered as a pull request. |
@@ -27,7 +28,8 @@ its limits are.
 Three pairs are designed to work together:
 
 - **ai-scratch** and **oneoff**: one decides where an agent's loose work lives,
-  the other puts every draft there.
+  the other puts every draft there. **slack-standup** hands its draft over the
+  same way.
 - **tracker** and **project-workflow** share a project's notes folder: one shows
   where the project stands, the other manages the work that moves it.
 - **package-design-checkpoint** and **package-design-handoff** split design
@@ -93,6 +95,7 @@ covers applying, refreshing and pinning a plugin in full.
 |---|---|---|---|
 | `ai-scratch` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | `oneoff` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
+| `slack-standup` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
 | `pr-review` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Colleague mode verified with Claude Code |
 | `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
