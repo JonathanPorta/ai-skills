@@ -151,6 +151,7 @@ Add them under `themes.custom` in `config.json`:
   out, or set it to `null`, for a theme that is only used by name.
 - `headings` renames the four default sections, in order. It is ignored when you
   have a different number of sections.
-- A disabled theme leaves its faces empty; a roll that lands there takes the next
-  face up.
+- A disabled theme empties every face it claims, including faces it would have
+  taken from another theme; a roll that lands there takes the next face up. A
+  custom theme listed after it can claim those faces again.
 - A custom theme with a built-in id replaces that theme.
