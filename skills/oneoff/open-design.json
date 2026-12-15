@@ -1,0 +1,47 @@
+{
+  "$schema": "https://open-design.ai/schemas/plugin.v1.json",
+  "specVersion": "1.0.0",
+  "name": "oneoff",
+  "title": "Oneoff",
+  "version": "0.1.0",
+  "description": "Draft something the user will paste themselves, write it to a file in the AI scratch directory, and hand back one clipboard-copy command. Never sends it and never touches the clipboard.",
+  "author": {
+    "name": "Jonathan Porta",
+    "url": "https://github.com/JonathanPorta"
+  },
+  "homepage": "https://github.com/JonathanPorta/ai-skills/tree/main/skills/oneoff",
+  "icon": "./assets/icon.svg",
+  "tags": [
+    "drafting",
+    "clipboard",
+    "slack",
+    "email"
+  ],
+  "compat": {
+    "agentSkills": [
+      {
+        "path": "./SKILL.md"
+      }
+    ]
+  },
+  "od": {
+    "kind": "skill",
+    "taskKind": "tune-collab",
+    "mode": "export",
+    "platform": "desktop",
+    "scenario": "oneoff-draft",
+    "useCase": {
+      "query": "Draft a message I will paste myself, save it to a file in the scratch directory, and give me the command that copies it."
+    },
+    "context": {
+      "skills": [
+        {
+          "path": "./SKILL.md"
+        }
+      ]
+    },
+    "capabilities": [
+      "prompt:inject"
+    ]
+  }
+}
