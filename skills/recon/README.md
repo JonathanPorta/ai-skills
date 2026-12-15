@@ -1,4 +1,4 @@
-# Recon
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Recon
 
 `recon` captures a public website as a self-contained research pack. Capture
 detail scales from a one-page "what's the vibe?" summary to a snapshot that

@@ -1,4 +1,4 @@
-# Tracker
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Tracker
 
 Create or refresh a project's evidence-backed tracker in a notes repository.
 The shared renderer keeps six independent stage indicators, acceptance gates and
@@ -8,6 +8,24 @@ Read [SKILL.md](SKILL.md) for the complete workflow and
 [configuration](references/configuration.md) for portable locations and optional
 hub inputs. Set a notes checkout explicitly or invoke from that checkout; no
 personal paths, project names or agent installation layout are assumed.
+
+## Works with project-workflow
+
+Use `tracker` to create or refresh a project's visual status from evidence. Use
+`project-workflow` to prepare the next numbered assignment, record execution,
+review results, and carry unresolved work forward. They share a project folder
+but keep separate meanings: an assignment can finish while testing or delivery
+of its workstream is still incomplete.
+
+An agent can read either `SKILL.md` directly; no slash-command integration is
+required. Keep notes paths and publication conventions in the consuming
+repository's configuration and `AGENTS.md`. Start with
+[the workflow guide](../project-workflow/SKILL.md) and
+[tracker configuration](../tracker/SKILL.md).
+
+Run local health checks at each handoff, and compare five actual runs before
+claiming the workflow improved handoff time or reduced corrections. Structural
+validity is only one measure.
 
 ## Components
 

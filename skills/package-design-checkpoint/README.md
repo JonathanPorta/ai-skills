@@ -1,4 +1,4 @@
-# Package Design Checkpoint
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Package Design Checkpoint
 
 `package-design-checkpoint` freezes the current design state for review,
 comparison, or later resumption. It preserves mockups, prototypes, alternate
@@ -11,6 +11,33 @@ This is the interim counterpart to `package-design-handoff`:
 - use handoff for accepted, complete, implementation-ready delivery.
 
 The helper requires Python 3.10 or newer and has no third-party dependencies.
+
+## Checkpoint or handoff?
+
+| Concern | Checkpoint (`/checkpoint` shorthand) | Handoff (`/handoff` shorthand) |
+|---|---|---|
+| Lifecycle point | In progress: review, compare, preserve, or resume | Accepted: complete and implementation-ready |
+| Archive filename | `<slug>-checkpoint-X.Y.Z.zip` | `<slug>-X.Y.Z.zip` |
+| Version stream | Independent; patch by default | Independent; scope-sensitive patch/minor/major |
+| Payload emphasis | Current mockups, prototypes, states, alternatives, nonvisual design artifacts, required local assets | Complete shippable sources, exports, specs, implementation notes, and provenance |
+| Navigation | Always root `index.html`; one primary plus described review targets | Same canonical guide with handoff lifecycle and implementation context |
+| Authored files | Preserved under `project/`, including original index and README | Same byte-preserved source subtree |
+| Shared guide metadata | Root README and `artifact-manifest.json`, plus `_package/verification.json` | Same navigation metadata and packaging report |
+| Type-specific metadata | Concise `_checkpoint/CHANGELOG.md` | `_handoff/README.md`, manifest, and per-file checksums |
+| Final ZIP SHA-256 | Optional | Required |
+| Claim | Explicitly nonfinal | Complete final delivery |
+
+The slash forms in this table are human shorthand, not Open Design slash
+commands. In Open Design, install and apply the corresponding plugin from the
+Plugins UI.
+
+Both 0.2.0 packaging skills generate the same eight-section human entrypoint:
+identity, start here, changes, review, decisions/blockers, package map,
+verification, and documentation. Supply review context through
+[`--package-metadata`](references/package-metadata.md). The original source
+lives intact under `project/`; the archive root is a guide, not a deployment
+directory. This replaces the previous root-overlay layout. Existing archive
+version streams and published ZIPs remain unchanged.
 
 ## Open Design plugin source
 

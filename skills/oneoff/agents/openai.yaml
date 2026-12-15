@@ -1,0 +1,8 @@
+interface:
+  display_name: Oneoff
+  short_description: Draft to a file and hand back one copy command
+  default_prompt: Use $oneoff to draft this message into a file in the AI scratch directory and give me the one command that copies it, without sending it anywhere.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  allow_implicit_invocation: true

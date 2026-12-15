@@ -1,4 +1,4 @@
-# Inspect OpenDesign
+# <img src="assets/icon.svg" width="40" height="40" align="absmiddle" alt=""> Inspect OpenDesign
 
 Let a local Codex, Claude Code, or other Agent Skills agent inspect OpenDesign
 from outside its harness. List projects and runs, filter artifacts by extension,
