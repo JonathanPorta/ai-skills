@@ -551,6 +551,21 @@ def check_link(text: str, url: str, ticket: re.Pattern[str]) -> str | None:
     return None
 
 
+def heading_split(line: str, styled: str) -> tuple[re.Match[str], re.Match[str]] | None:
+    """(emoji before, emoji and ': text' after) at the first place the styled label stands as a whole heading.
+
+    The label may also sit inside the emoji's own shortcode (':ship: ship'), so every place is tried.
+    """
+    index = line.find(styled)
+    while index >= 0:
+        before = HEADING_BEFORE.fullmatch(line[:index])
+        after = HEADING_AFTER.fullmatch(line[index + len(styled):])
+        if before and after:
+            return before, after
+        index = line.find(styled, index + 1)
+    return None
+
+
 def heading_label(line: str, config: dict) -> tuple[str | None, str | None, str | None, str | None]:
     """(label, emoji before, emoji after, complaint).
 
@@ -560,13 +575,10 @@ def heading_label(line: str, config: dict) -> tuple[str | None, str | None, str 
     template = HEADING_STYLES[config["heading_style"]]
     for label in config["sections"] + config["extra_sections"]:
         styled = template.format(label)
-        index = line.find(styled)
-        if index < 0:
+        split = heading_split(line, styled)
+        if split is None:
             continue
-        before = HEADING_BEFORE.fullmatch(line[:index])
-        after = HEADING_AFTER.fullmatch(line[index + len(styled):])
-        if not before or not after:
-            continue
+        before, after = split
         if after.group(2) is not None and label in config["sections"]:
             continue
         return label, before.group(1), after.group(1), None
@@ -874,6 +886,12 @@ def section_counts(text: str, config: dict) -> dict[str, int]:
     return counts
 
 
+# A number is one whole literal: digits joined by '.', ',', ':', '/' or '-' when a digit follows (1.25, 1,200, 14:20, v2.3.1,
+# 01-09, 3-5), with a sign only when '-' or '+' touches the digits and no letter or digit comes before it (-3, +3, but not
+# word-3). A closing '.' or ',' after a number is not part of it. Digits anywhere count, in code too, as a bare \d+ did.
+NUMBER = re.compile(r"(?:(?<![A-Za-z0-9])[-+\u2212](?=\d))?\d+(?:[.,:/-]\d+)*")
+
+
 def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
     links: list[tuple[str, str]] = []
     seen: list[str] = []
@@ -881,7 +899,7 @@ def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
         links += links_in(line, style)[0]
         seen.append(visible(line, style))
     shown = "\n".join(seen)
-    return Counter(links), Counter(re.findall(r"\d+", shown)), Counter(re.findall(r"`[^`\n]+`", shown))
+    return Counter(links), Counter(NUMBER.findall(shown)), Counter(re.findall(r"`[^`\n]+`", shown))
 
 
 DRESSING = re.compile(r":(?=[a-z0-9_+\-]*[a-z])[a-z0-9_+\-]+:|[0-9#*]\ufe0f?\u20e3")   # emoji shortcodes and keycaps can hold a digit; a time such as 14:20:05 is not one
@@ -893,6 +911,11 @@ CODE_SPAN = re.compile(r"(`[^`\n]*`)")
 def undressed(text: str) -> str:
     """Text without heading emoji. A code span is left exactly as it is, even when it looks like a shortcode."""
     return "".join(part if index % 2 else DRESSING.sub("", part) for index, part in enumerate(CODE_SPAN.split(text)))
+
+
+def squeezed(line: str) -> str:
+    """The line with runs of whitespace made one, except inside a code span, where every space counts."""
+    return "".join(part if index % 2 else re.sub(r"\s+", " ", part) for index, part in enumerate(CODE_SPAN.split(line))).strip()
 
 
 def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]:
@@ -918,7 +941,7 @@ def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]
         said = ""
         if label is not None:
             styled = template.format(label)
-            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2) or ""
+            said = heading_split(line, styled)[1].group(2) or ""
         sections.append((labels.index(label) if label is not None else None, [said]))
     return sections
 
@@ -963,7 +986,7 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
         if len(kept) < len(lines):
             problems.append(f"the themed status has {len(lines) - len(kept)} fewer line(s) under {name} than the plain one")
         if which >= mains:
-            if [" ".join(line.split()) for line in theirs[which]] != [" ".join(line.split()) for line in lines]:
+            if [squeezed(line) for line in theirs[which]] != [squeezed(line) for line in lines]:
                 problems.append(f"{name} is an extra section and must stay exactly as the plain status has it")
             continue
         added += len(extra)
@@ -1273,7 +1296,7 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
         if label:
             plain_section = label in config["extra_sections"]
             styled = template.format(label)
-            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2)     # an extra section's ': text'
+            said = heading_split(line, styled)[1].group(2)     # an extra section's ': text'
             print(headings[label] + (said if said is not None else ""))
         else:
             print(line)
