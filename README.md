@@ -12,6 +12,7 @@ see how it is put together and write your own.
 | | Skill | What it does |
 |:-:|---|---|
 | <img src="skills/ai-scratch/assets/icon.svg" width="48" height="48" alt=""> | [**ai-scratch**](skills/ai-scratch/) | Gives agents one place for work that belongs to no project: review clones, generated files, and a Git worktree per task, managed by its `wt.sh` helper (`start`, `list`, `finish`, `check`). Cleans up only after you confirm. |
+| <img src="skills/oneoff/assets/icon.svg" width="48" height="48" alt=""> | [**oneoff**](skills/oneoff/) | Drafts anything you will paste yourself (a chat message, an email, a pull request description) into a file in the scratch directory, and hands back one command that copies it. It never sends anything and never touches your clipboard. |
 | <img src="skills/recon/assets/icon.svg" width="48" height="48" alt=""> | [**recon**](skills/recon/) | Captures a public website as a research pack, from a one-page summary to a snapshot you can replay in Docker. |
 | <img src="skills/pr-review/assets/icon.svg" width="48" height="48" alt=""> | [**pr-review**](skills/pr-review/) | Reviews a pull request through GitHub's review tool, each comment on its line. Reviewing as you, it leaves the review pending for you to edit and submit. As an automated gate, it submits it. |
 | <img src="skills/tracker/assets/icon.svg" width="48" height="48" alt=""> | [**tracker**](skills/tracker/) | Keeps a project's status as one offline HTML mind map, rebuilt from evidence and delivered as a pull request. |
@@ -23,8 +24,10 @@ see how it is put together and write your own.
 Each skill's own README has the details: what it needs, how to run it, and where
 its limits are.
 
-Two pairs are designed to work together:
+Three pairs are designed to work together:
 
+- **ai-scratch** and **oneoff**: one decides where an agent's loose work lives,
+  the other puts every draft there.
 - **tracker** and **project-workflow** share a project's notes folder: one shows
   where the project stands, the other manages the work that moves it.
 - **package-design-checkpoint** and **package-design-handoff** split design
@@ -45,11 +48,21 @@ Then ask for what you want in plain words, for example "capture example.com as
 a research pack". No slash command is needed: the agent picks the skill up from
 its description.
 
-For Codex, link into `~/.agents/skills` instead. To link every skill at once:
+To link every skill at once:
 
 ```bash
+mkdir -p "$HOME/.claude/skills"
 for skill in "$HOME/src/ai-skills"/skills/*/; do
   ln -s "${skill%/}" "$HOME/.claude/skills/"
+done
+```
+
+For Codex the folder is `~/.agents/skills`, so the same two steps are:
+
+```bash
+mkdir -p "$HOME/.agents/skills"
+for skill in "$HOME/src/ai-skills"/skills/*/; do
+  ln -s "${skill%/}" "$HOME/.agents/skills/"
 done
 ```
 
@@ -79,6 +92,7 @@ covers applying, refreshing and pinning a plugin in full.
 | Skill | Open Design | OpenAI ChatGPT / Codex | Other Agent Skills harnesses |
 |---|---|---|---|
 | `ai-scratch` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
+| `oneoff` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
 | `pr-review` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Colleague mode verified with Claude Code |
 | `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
