@@ -15,6 +15,7 @@ see how it is put together and write your own.
 | <img src="skills/oneoff/assets/icon.svg" width="48" height="48" alt=""> | [**oneoff**](skills/oneoff/) | Drafts anything you will paste yourself (a chat message, an email, a pull request description) into a file in the scratch directory, and hands back one command that copies it. It never sends anything and never touches your clipboard. |
 | <img src="skills/slack-standup/assets/icon.svg" width="48" height="48" alt=""> | [**slack-standup**](skills/slack-standup/) | Drafts your daily standup status from evidence (pull requests, tickets, pages, notes) in four sections: Shipped, WIP'd, Blocked and Heads Up, with every reference a named link. It never posts it. |
 | <img src="skills/recon/assets/icon.svg" width="48" height="48" alt=""> | [**recon**](skills/recon/) | Captures a public website as a research pack, from a one-page summary to a snapshot you can replay in Docker. |
+| <img src="skills/pr-review/assets/icon.svg" width="48" height="48" alt=""> | [**pr-review**](skills/pr-review/) | Reviews a pull request through GitHub's review tool, each comment on its line. Reviewing as you, it leaves the review pending for you to edit and submit. As an automated gate, it submits it. |
 | <img src="skills/tracker/assets/icon.svg" width="48" height="48" alt=""> | [**tracker**](skills/tracker/) | Keeps a project's status as one offline HTML mind map, rebuilt from evidence and delivered as a pull request. |
 | <img src="skills/project-workflow/assets/icon.svg" width="48" height="48" alt=""> | [**project-workflow**](skills/project-workflow/) | Runs a project as numbered assignments: what was asked, what was done, what an independent review found, and what carries forward. |
 | <img src="skills/inspect-opendesign/assets/icon.svg" width="48" height="48" alt=""> | [**inspect-opendesign**](skills/inspect-opendesign/) | Lets an agent outside Open Design list its projects and runs and fetch existing handoff and checkpoint archives. |
@@ -96,6 +97,7 @@ covers applying, refreshing and pinning a plugin in full.
 | `oneoff` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `slack-standup` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `recon` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code (`gist` tier) |
+| `pr-review` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Colleague mode verified with Claude Code |
 | `tracker` | Format-compatible; not yet verified | Format-compatible; not yet verified | Verified with Claude Code |
 | `project-workflow` | Format-compatible; not yet verified | Format-compatible; local helper tests only | Format-compatible; not yet verified |
 | `inspect-opendesign` | API 0.25.0 source-checked; local HTTP fixtures tested | Format-compatible; live desktop use not yet verified | Format-compatible; not yet verified |

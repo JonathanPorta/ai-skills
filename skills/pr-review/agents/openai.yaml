@@ -1,0 +1,8 @@
+interface:
+  display_name: PR Review
+  short_description: Review a pull request with comments on their lines
+  default_prompt: "Use $pr-review to review this pull request as me: put each comment on its line and leave the review pending so I can read, edit and submit it."
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  allow_implicit_invocation: true
