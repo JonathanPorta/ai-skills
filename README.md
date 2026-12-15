@@ -47,11 +47,21 @@ Then ask for what you want in plain words, for example "capture example.com as
 a research pack". No slash command is needed: the agent picks the skill up from
 its description.
 
-For Codex, link into `~/.agents/skills` instead. To link every skill at once:
+To link every skill at once:
 
 ```bash
+mkdir -p "$HOME/.claude/skills"
 for skill in "$HOME/src/ai-skills"/skills/*/; do
   ln -s "${skill%/}" "$HOME/.claude/skills/"
+done
+```
+
+For Codex the folder is `~/.agents/skills`, so the same two steps are:
+
+```bash
+mkdir -p "$HOME/.agents/skills"
+for skill in "$HOME/src/ai-skills"/skills/*/; do
+  ln -s "${skill%/}" "$HOME/.agents/skills/"
 done
 ```
 
