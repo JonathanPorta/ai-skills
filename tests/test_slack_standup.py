@@ -682,6 +682,21 @@ class StandupTests(unittest.TestCase):
         result = self.rejected("lint", recoded, "--theme", "telegram", "--plain", plain, status=1)
         self.assertIn("lost `:foo:` under Shipped", result.stdout)
 
+    def test_extra_sections_keep_their_emoji_and_their_own_order(self):
+        self.configure(extra_sections=["Migration", "Build Health"])
+        lines = self.themed("telegram")
+        extras = "*Build Health*: :white_check_mark:\n- :white_check_mark: All green.\n*Migration*: 75 of 76 up\n- Same as yesterday.\n"
+        plain = self.draft("*Shipped*\n- Fixed it.\n" + extras, "plain.md")
+        self.success("lint", plain)                                             # extra sections in this order are fine
+        themed = f"{lines['Shipped']}\n- Fixed it.\n" + extras
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "telegram", "--plain", plain)
+        for old_text, new_text in (("*Build Health*: :white_check_mark:", "*Build Health*: :x:"), ("- :white_check_mark: All green.", "- :x: All green.")):
+            with self.subTest(change=new_text):
+                flipped = self.draft(themed.replace(old_text, new_text), "flipped.md")
+                self.rejected("lint", flipped, "--theme", "telegram", "--plain", plain, pattern=r"Build Health is an extra section and must stay exactly", status=1)
+        swapped = f"{lines['Shipped']}\n- Fixed it.\n*Migration*: 75 of 76 up\n- Same as yesterday.\n*Build Health*: :white_check_mark:\n- :white_check_mark: All green.\n"
+        self.rejected("lint", self.draft(swapped, "swapped.md"), "--theme", "telegram", "--plain", plain, pattern=r"sections in a different order from the plain one", status=1)
+
     def test_a_theme_heading_that_names_an_extra_section_is_not_used(self):
         self.configure(extra_sections=["Developer Notes"])                      # also the patch-notes name for Heads Up
         lines = self.themed("patch-notes")
