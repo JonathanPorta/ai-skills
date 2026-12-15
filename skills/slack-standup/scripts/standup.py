@@ -461,17 +461,31 @@ def write_together(writes: dict[Path, str | None]) -> None:
                 pass
 
 
+HELD: set[tuple[int, int]] = set()                            # folders this process holds now, by (device, inode)
+
+
 @contextlib.contextmanager
-def one_save_at_a_time(history: Path):
-    """Hold the history folder while a status is saved, so two saves cannot each rewrite the log from the same reading."""
+def holding(folder: Path):
+    """Hold a folder while something in it is read and then rewritten, so two commands cannot each write from the
+    same reading and lose the other's change. The history folder is held for a save; the status home is held for
+    the notes and for state.json. Where both are needed the home is taken first. A folder this process already
+    holds, by any path or symlink, is not taken twice: that would wait on itself."""
     if fcntl is None:                                         # no advisory locks on this platform
         yield
         return
-    handle = os.open(history, os.O_RDONLY)
+    handle = os.open(folder, os.O_RDONLY)
+    info = os.fstat(handle)
+    key = (info.st_dev, info.st_ino)
+    if key in HELD:                                           # nested: the outer hold stays and releases it
+        os.close(handle)
+        yield
+        return
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
+        HELD.add(key)
         yield
     finally:
+        HELD.discard(key)
         os.close(handle)                                      # closing releases the lock
 
 
@@ -973,6 +987,9 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
             was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
             problems += [f"the themed status lost the link {text} ({url}) under {name}" for text, url in was[0] - now[0] - lost]   # moved, not gone
             problems += [f"the themed status has a link the plain one does not, under {name}: {text} ({url})" for text, url in now[0] - was[0] - gained]
+            order = [NUMBER.findall(visible(undressed(one), style)) for one in (plain_line, themed_line)]
+            if was[1] == now[1] and order[0] != order[1]:        # the same numbers, so any change is a swap of what they describe
+                problems.append(f"the themed status changed the order of the numbers under {name}: {', '.join(order[0])} became {', '.join(order[1])}")
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
@@ -1034,6 +1051,16 @@ def write_state(home: Path, state: dict) -> None:
     write_together({home / "state.json": json.dumps(state, indent=2) + "\n"})
 
 
+def change_state(home: Path, change) -> dict:
+    """Apply one change to state.json with the home held: read what is there now, change it, write it back."""
+    private_dir(home)
+    with holding(home):
+        state = read_state(home)
+        change(state)
+        write_state(home, state)
+    return state
+
+
 def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     """Roll a twenty-sided die for a theme. The die is rolled here, so nobody gets to choose the number."""
     themes = config["themes"]
@@ -1045,9 +1072,11 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
         return 0
     state = read_state(home)
     if args.reroll:
-        if state["inspiration"] < 1:
-            raise Problem("no inspiration banked; a natural 20 earns one")
-        state["inspiration"] -= 1
+        def spend(fresh: dict) -> None:                     # checked and spent in the same hold that reads it
+            if fresh["inspiration"] < 1:
+                raise Problem("no inspiration banked; a natural 20 earns one")
+            fresh["inspiration"] -= 1
+        state = change_state(home, spend)
     table = roll_table(config)
     seed = args.seed or secrets.token_hex(8)
     dice = random.Random(seed)
@@ -1064,10 +1093,8 @@ def command_roll(args: argparse.Namespace, home: Path, config: dict) -> int:
     pack = load_pack()
     surge = dice.choice(pack["surges"]) if dice.random() < SURGE_CHANCE else None
     fortune = dice.choice(pack["fortunes"]) if surge and surge["id"] == "fortune" else ""
-    if natural == 20:
-        state["inspiration"] += 1
-    if args.reroll or natural == 20:
-        write_state(home, state)
+    if natural == 20:                                         # bank one, against what is on file now
+        state = change_state(home, lambda fresh: fresh.update(inspiration=fresh["inspiration"] + 1))
     said = f"Rolled 1d20{' with advantage (nothing in ' + advantage_label + ')' if advantage else ''}: "
     said += " and ".join(str(roll) for roll in rolls) + (f", kept {natural}" if advantage else "")
     if special:
@@ -1526,7 +1553,7 @@ def command_save(args: argparse.Namespace, home: Path, config: dict) -> int:
     if history.parent == home:
         private_dir(home)
     private_dir(history)
-    with one_save_at_a_time(history):
+    with holding(history):
         target = history / f"{day}.md"
         if target.exists() and not args.replace:
             raise Problem(f"{target} already exists; pass --replace to overwrite that day's status")
