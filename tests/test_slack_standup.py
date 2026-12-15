@@ -296,7 +296,7 @@ class StandupTests(unittest.TestCase):
         self.success("save", changed, "--replace", "--now", "2026-01-05T23:00:00Z")
         log = json.loads((self.home / "history" / "log.json").read_text(encoding="utf-8"))
         self.assertEqual(log, [{"date": "2026-01-05", "saved_at": "2026-01-05T23:00:00Z", "theme": None, "roll": None, "occasion": None,
-                                "sections": {"Shipped": 1, "WIP'd": 1, "Blocked": 1, "Heads Up": 2}}])
+                                "sections": {"Shipped": 1, "WIP'd": 1, "Blocked": 1, "Heads Up": 2}, "shipped": 1, "blocked": 1}])
         self.assertIn("Late addition", self.success("last").stdout)
 
     def test_notes_wait_in_the_inbox_until_a_status_uses_them(self):
@@ -1030,7 +1030,7 @@ class StandupTests(unittest.TestCase):
         self.assertTrue((history / ".2026-01-05.themed.md.old").is_symlink())
         self.assertEqual(elsewhere.read_text(encoding="utf-8"), "mine")
         ours = {path.name for path in history.iterdir()} - set(bystanders) - {".2026-01-05.themed.md.old"}
-        self.assertEqual(ours, {"2026-01-05.md", "2026-01-05.themed.md", "log.json"})
+        self.assertEqual(ours, {"2026-01-05.md", "2026-01-05.themed.md", "log.json", "achievements.json"})
 
     def test_a_save_that_fails_half_way_puts_everything_back(self):
         import importlib.util
@@ -1076,7 +1076,8 @@ class StandupTests(unittest.TestCase):
         history = self.home / "history"
         logged = [entry["date"] for entry in json.loads((history / "log.json").read_text(encoding="utf-8"))]
         self.assertEqual(logged, [f"2026-01-{day:02d}" for day in range(1, 12)])
-        self.assertEqual(sorted(path.name for path in history.iterdir()), sorted([f"2026-01-{day:02d}.md" for day in range(1, 12)] + ["log.json"]))
+        self.assertEqual(sorted(path.name for path in history.iterdir()),
+                         sorted([f"2026-01-{day:02d}.md" for day in range(1, 12)] + ["log.json", "achievements.json"]))
 
     def test_a_themed_status_is_saved_beside_its_plain_twin(self):
         plain = self.draft(GOOD, "plain.md")
@@ -1404,7 +1405,7 @@ class StandupTests(unittest.TestCase):
     def test_documented_settings_examples_are_accepted(self):
         """Every JSON example in the references must merge into a fresh settings file."""
         checked = 0
-        for name in ("references/themes.md", "references/occasions.md", "references/setup-interview.md"):
+        for name in ("references/themes.md", "references/occasions.md", "references/setup-interview.md", "references/games.md"):
             blocks = (SKILL / name).read_text(encoding="utf-8").split("```json\n")[1:]
             for index, block in enumerate(blocks):
                 body = block.split("```", 1)[0].strip()
@@ -1415,6 +1416,430 @@ class StandupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, f"{name} example {index + 1}: {result.stderr}")
                 checked += 1
         self.assertGreaterEqual(checked, 5)
+
+    # ------------------------------------------------------------ campaigns, polls, streaks, achievements
+
+    def test_a_campaign_holds_one_theme_for_a_run_of_working_days(self):
+        path = self.draft(GOOD)
+        self.assertEqual(self.facts("campaign")["campaign"], "none")
+        self.rejected("campaign", "start", pattern=r"needs a theme id", status=2)
+        self.rejected("campaign", "start", "nope", pattern=r"no theme called 'nope'", status=2)
+        self.rejected("campaign", "start", "pirate", "--days", "1", pattern=r"between 2 and 20", status=2)
+        started = self.facts("campaign", "start", "pirate", "--now", "2026-01-07T12:00:00Z")          # a Wednesday
+        self.assertEqual((started["campaign"], started["theme"]), ("day 1 of 5", "pirate"))
+        self.assertEqual(self.facts("window", "--now", "2026-01-08T12:00:00Z")["campaign"], "day 2 of 5 (pirate)")
+        monday = self.facts("roll", path, "--seed", "s6", "--now", "2026-01-12T12:00:00Z")          # the weekend is not counted
+        self.assertEqual((monday["campaign"], monday["theme"]), ("day 4 of 5", "pirate"))
+        self.assertEqual(monday["say"], "Campaign week, day 4 of 5: Pirate.")
+        self.assertNotIn("rolls", monday)
+        self.assertIn('"end the campaign" to stop the pirate campaign (day 4 of 5)',
+                      self.success("hints", "--now", "2026-01-12T12:00:00Z").stdout)
+        anyway = self.facts("roll", path, "--seed", "s6", "--ignore-campaign", "--now", "2026-01-12T12:00:00Z")
+        self.assertEqual((anyway["rolls"], anyway["theme"]), ("5", "nature"))
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-13T12:00:00Z")["campaign"], "day 5 of 5")
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-14T12:00:00Z")["campaign"], "none")
+        self.assertEqual(self.facts("roll", path, "--seed", "s6", "--now", "2026-01-14T12:00:00Z")["theme"], "nature")
+        self.assertNotIn("campaign", self.facts("window", "--now", "2026-01-14T12:00:00Z"))
+
+    def test_a_campaign_gives_way_to_a_serious_day_and_can_be_ended(self):
+        started = self.facts("campaign", "start", "noir", "--days", "3", "--now", "2026-01-10T12:00:00Z")    # a Saturday
+        self.assertEqual((started["campaign"], started["starts"], started["theme"]), ("none", "2026-01-12", "noir"))
+        weekend = self.facts("roll", self.draft(GOOD, "weekend.md"), "--seed", "s6", "--now", "2026-01-10T12:00:00Z")
+        self.assertNotIn("campaign", weekend)                                      # a status on the day off is not day 1
+        self.assertEqual(weekend["theme"], "nature")
+        self.assertNotIn("campaign", self.facts("window", "--now", "2026-01-11T12:00:00Z"))
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-12T12:00:00Z")["campaign"], "day 1 of 3")
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-14T12:00:00Z")["campaign"], "day 3 of 3")
+        self.assertEqual(self.facts("campaign", "--now", "2026-01-15T12:00:00Z")["campaign"], "none")
+        serious = self.draft(GOOD.replace("Out Friday 01-09.", "Postmortem for Monday's outage is Friday."))
+        hushed = self.facts("roll", serious, "--now", "2026-01-12T12:00:00Z")
+        self.assertEqual(hushed["quiet"], "yes")
+        self.assertNotIn("theme", hushed)
+        self.assertEqual(self.facts("campaign", "end", "--now", "2026-01-12T12:00:00Z")["campaign"], "none")
+        self.assertIn('"start a campaign"', self.success("hints", "--now", "2026-01-12T12:00:00Z").stdout)
+
+    def test_the_team_can_pick_the_theme_from_a_poll(self):
+        path = self.draft(GOOD)
+        self.rejected("roll", path, "--pick", "1", pattern=r"there is no poll to pick from", status=2)
+        self.rejected("poll", "--options", "1", pattern=r"between 2 and 5", status=2)
+        self.rejected("poll", "--options", "6", pattern=r"between 2 and 5", status=2)
+        poll = self.facts("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.assertEqual(poll, self.facts("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z"))
+        options = poll["options"].split(",")
+        self.assertEqual(len(set(options)), 3)
+        self.assertRegex(poll["line"], r"^Pick the theme of my next status with a reaction: :one: .+  :two: .+  :three: .+$")
+        self.success("lint", self.draft(GOOD + f"- {poll['line']}\n", "with-poll.md"))                # the line fits a status
+        self.assertIn('"the team picked 2" (or 1 to 3)', self.success("hints").stdout)
+        self.rejected("roll", path, "--pick", "4", pattern=r"--pick must be between 1 and 3", status=2)
+        picked = self.facts("roll", path, "--pick", "2")
+        self.assertEqual((picked["theme"], picked["picked"]), (options[1], "2"))
+        self.assertTrue(picked["say"].startswith("The team picked 2: "))
+        self.rejected("roll", path, "--pick", "2", pattern=r"there is no poll to pick from", status=2)
+        self.assertEqual(len(self.facts("poll", "--options", "5")["options"].split(",")), 5)
+        self.rejected("roll", "--pick", "1", pattern=r"--pick needs the plain draft", status=2)
+
+    def test_the_teams_pick_waits_when_the_status_is_serious(self):
+        options = self.facts("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")["options"].split(",")
+        serious = self.draft(GOOD.replace("Out Friday 01-09.", "Postmortem for Monday's outage is Friday."), "serious.md")
+        hushed = self.facts("roll", serious, "--pick", "2")
+        self.assertEqual(hushed["quiet"], "yes")
+        self.assertNotIn("theme", hushed)
+        self.assertIn('"the team picked 2"', self.success("hints").stdout)        # the poll is still open
+        picked = self.facts("roll", self.draft(GOOD), "--pick", "2")               # the next, ordinary status uses it
+        self.assertEqual(picked["theme"], options[1])
+        self.facts("poll", "--seed", "a")
+        self.assertEqual(self.facts("roll", serious, "--pick", "1", "--force")["theme"], options[0])
+        self.configure(themes={"disabled": "bureaucrat pirate noir nature patch-notes captains-log commentator weather telegram shakespeare pig-latin trailer".split()})
+        self.rejected("poll", pattern=r"not enough themes switched on", status=2)
+
+    def test_broken_state_is_reported_and_odd_values_are_ignored(self):
+        self.home.mkdir(parents=True)
+        (self.home / "state.json").write_text('{"inspiration": -3, "campaign": {"theme": "pirate", "start": "soon", "days": 5}, "poll": "yes"}', encoding="utf-8")
+        self.assertEqual(self.facts("campaign")["campaign"], "none")
+        self.rejected("roll", self.draft(GOOD), "--reroll", pattern=r"no inspiration banked", status=2)
+        (self.home / "state.json").write_text("{not json", encoding="utf-8")
+        self.rejected("campaign", pattern=r"state\.json is not valid JSON", status=2)
+
+    def streaks(self, now):
+        out = self.success("streaks", "--now", now).stdout
+        counts, _, rest = out.partition("-- earned\n")
+        earned, _, to_come = rest.partition("-- to come\n")
+        rows = lambda block: {line.split("\t")[0]: line.split("\t") for line in block.splitlines() if "\t" in line}
+        return dict(line.split("=", 1) for line in counts.splitlines() if "=" in line), rows(earned), rows(to_come)
+
+    def test_streaks_are_worked_out_from_the_history(self):
+        counts, earned, to_come = self.streaks("2026-01-05T12:00:00Z")
+        self.assertEqual((counts["statuses"], counts["posting_streak"], earned), ("0", "0", {}))
+        self.assertEqual(to_come["first-status"][1], "0 of 1")
+        good = self.draft(GOOD, "good.md")                                                         # one shipped, one blocked
+        reading = self.draft("*WIP'd*\n- Reading the gateway documentation for the retry design.\n", "reading.md")
+        clear = self.draft("*Shipped*\n- Refunds retry once. Merged 14:20 UTC.\n", "clear.md")
+        for day, path in (("05", good), ("06", good), ("07", reading), ("09", good), ("12", clear)):  # no status on Thursday 01-08
+            self.success("save", path, "--now", f"2026-01-{day}T22:00:00Z")
+        counts, earned, to_come = self.streaks("2026-01-12T23:00:00Z")
+        self.assertEqual((counts["statuses"], counts["posting_streak"], counts["posting_best"]), ("5", "2", "3"))   # Friday and Monday join
+        self.assertEqual((counts["shipping_streak"], counts["shipping_best"]), ("2", "2"))
+        self.assertEqual((counts["unblocked_streak"], counts["unblocked_best"]), ("1", "1"))
+        self.assertEqual(list(earned), ["first-status"])
+        self.assertEqual(earned["first-status"][1], "2026-01-05")
+        self.assertEqual((to_come["posting-5"][1], to_come["ten-statuses"][1], to_come["natural-20"][1]), ("3 of 5", "5 of 10", "0 of 1"))
+        self.assertEqual(self.streaks("2026-01-13T12:00:00Z")[0]["posting_streak"], "2")           # still alive the next working day
+        late = self.streaks("2026-01-14T12:00:00Z")[0]
+        self.assertEqual((late["posting_streak"], late["posting_best"]), ("0", "3"))                # a missed day ends it
+
+    def test_renaming_a_section_does_not_rewrite_the_streaks(self):
+        for day in range(5, 10):                                                   # five statuses, each shipped one and blocked one
+            self.success("save", self.draft(GOOD), "--now", f"2026-01-{day:02d}T22:00:00Z")
+        before = self.streaks("2026-01-09T23:00:00Z")[0]
+        self.assertEqual((before["shipping_best"], before["unblocked_best"]), ("5", "0"))
+        self.configure(sections=["Delivered", "Doing", "Impediments", "Heads Up"])
+        after = self.streaks("2026-01-09T23:00:00Z")[0]
+        self.assertEqual((after["shipping_best"], after["unblocked_best"]), ("5", "0"))
+        stuck = self.draft("*Impediments*\n- Sandbox credentials. Waiting on the vendor since Tue 01-06.\n", "stuck.md")
+        out = self.success("save", stuck, "--now", "2026-01-12T22:00:00Z").stdout
+        self.assertNotIn("Clear road", out)
+        counts, earned, _ = self.streaks("2026-01-12T23:00:00Z")
+        self.assertEqual((counts["unblocked_best"], counts["shipping_streak"], counts["shipping_best"]), ("0", "0", "5"))
+        self.assertNotIn("unblocked-5", earned)
+
+    def test_an_older_entry_under_other_headings_is_left_out_not_read_as_zero(self):
+        history = self.home / "history"
+        history.mkdir(parents=True)
+        old = [{"date": f"2026-01-{day:02d}", "saved_at": f"2026-01-{day:02d}T22:00:00Z", "sections": {"Shipped": 1, "Blocked": 1}} for day in range(5, 10)]
+        (history / "log.json").write_text(json.dumps(old), encoding="utf-8")
+        same = self.streaks("2026-01-09T23:00:00Z")[0]                              # read by today's headings while they still match
+        self.assertEqual((same["shipping_best"], same["unblocked_best"], same["statuses"]), ("5", "0", "5"))
+        self.configure(sections=["Delivered", "Doing", "Impediments", "Heads Up"])
+        renamed = self.streaks("2026-01-09T23:00:00Z")[0]
+        self.assertEqual((renamed["shipping_best"], renamed["unblocked_best"], renamed["statuses"]), ("0", "0", "5"))
+
+    def test_achievements_are_earned_once_and_told_as_the_settings_say(self):
+        good = self.draft(GOOD.replace("*Blocked*\n- Sandbox credentials. Waiting on the vendor since Tue 01-06.\n", ""), "good.md")
+        first = self.success("save", good, "--now", "2026-01-08T22:00:00Z").stdout
+        self.assertIn("achievement=First of many: Filed a first status.", first)
+        again = self.success("save", good, "--replace", "--now", "2026-01-08T23:00:00Z").stdout
+        self.assertNotIn("achievement=", again)
+        for day in ("09", "12", "13"):
+            self.assertNotIn("achievement=", self.success("save", good, "--now", f"2026-01-{day}T22:00:00Z").stdout)
+        self.configure(achievements={"announce": "heads-up"})
+        fifth = self.success("save", good, "--now", "2026-01-14T22:00:00Z").stdout                  # five working days across a weekend
+        for name in ("Full week", "On a roll", "Clear road"):
+            self.assertIn(f"achievement={name}: ", fifth)
+        inbox = self.success("inbox").stdout
+        self.assertEqual(inbox.count("Achievement unlocked: "), 3)
+        self.assertIn("- 2026-01-14 Achievement unlocked: Full week. A status on five working days in a row.", inbox)
+        record = json.loads((self.home / "history" / "achievements.json").read_text(encoding="utf-8"))
+        self.assertEqual(record, {"first-status": "2026-01-08", "posting-5": "2026-01-14", "shipping-5": "2026-01-14", "unblocked-5": "2026-01-14"})
+        self.configure(achievements={"announce": "off"})
+        big = self.draft("*Shipped*\n" + "- A thing. Merged.\n" * 5, "big.md")
+        quiet = self.success("save", big, "--notes", "all", "--now", "2026-01-15T22:00:00Z").stdout    # the three announcements were used
+        self.assertNotIn("achievement=", quiet)
+        self.assertIn("big-day", self.streaks("2026-01-15T23:00:00Z")[1])                          # recorded all the same
+        missed = self.draft("*Blocked*\n- Sandbox credentials. Waiting on the vendor since Tue 01-06.\n", "missed.md")
+        self.success("save", missed, "--now", "2026-01-20T22:00:00Z")
+        counts, earned, _ = self.streaks("2026-01-20T23:00:00Z")
+        self.assertEqual((counts["shipping_streak"], counts["posting_streak"]), ("0", "1"))
+        self.assertIn("shipping-5", earned)                                                        # once earned, kept
+
+    def test_a_broken_achievement_record_stops_the_save_before_anything_is_written(self):
+        good = self.draft(GOOD)
+        self.success("note", "baked cookies", "--now", "2026-01-05T10:00:00Z")
+        self.success("save", good, "--notes", "none", "--now", "2026-01-05T22:00:00Z")
+        history = self.home / "history"
+        record = history / "achievements.json"
+        record.write_text("{not json", encoding="utf-8")
+        names = ("2026-01-05.md", "log.json", "achievements.json")
+        before = {name: (history / name).read_bytes() for name in names}
+        later = self.draft(GOOD + "- Late addition.\n", "later.md")
+        self.rejected("save", later, "--replace", "--notes", "all", "--now", "2026-01-05T23:00:00Z", pattern=r"achievements\.json is not valid JSON", status=2)
+        self.assertEqual({name: (history / name).read_bytes() for name in names}, before)
+        self.assertEqual(len(self.notes()), 1)                                     # the note was not used up
+        self.assertFalse((history / "2026-01-06.md").exists())
+        self.rejected("save", later, "--notes", "all", "--now", "2026-01-06T22:00:00Z", pattern=r"is not valid JSON", status=2)
+        self.assertFalse((history / "2026-01-06.md").exists())
+        record.write_text("{}", encoding="utf-8")
+        self.configure(achievements={"announce": "heads-up"})
+        out = self.success("save", later, "--notes", "all", "--now", "2026-01-06T22:00:00Z").stdout
+        self.assertIn("achievement=First of many", out)
+        self.assertEqual([line for _, line in self.notes()], ["- 2026-01-06 Achievement unlocked: First of many. Filed a first status."])
+
+    def held(self, folder, *args, wait=0.8):
+        """Run a command while this test holds the folder's lock; say whether it had to wait for it."""
+        import fcntl
+        import time
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = os.open(folder, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        process = subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), *args], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        try:
+            time.sleep(wait)
+            waited = process.poll() is None
+        finally:
+            os.close(handle)                                                  # releases the lock
+        out, err = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 0, out + err)
+        return waited
+
+    def test_every_writer_of_the_notes_and_the_state_waits_its_turn(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        good = self.draft(GOOD)
+        self.assertTrue(self.held(self.home, "note", "baked cookies"))
+        self.assertTrue(self.held(self.home, "campaign", "start", "pirate"))
+        self.assertTrue(self.held(self.home, "poll"))
+        self.assertTrue(self.held(self.home, "roll", good, "--pick", "1"))
+        self.assertTrue(self.held(self.home, "save", good, "--notes", "none", "--now", "2026-01-05T22:00:00Z"))
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["campaign"]["theme"], state["poll"]), ("pirate", None))
+
+    def picks_while_held(self, count, between):
+        """Start picks that have read the poll, hold them at the lock while `between` runs, then let them go."""
+        import fcntl
+        import time
+        good = self.draft(GOOD)
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            running = [subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), "roll", good, "--pick", "2"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                       for _ in range(count)]
+            time.sleep(1.0)
+            between()
+        finally:
+            os.close(handle)
+        return [(process.returncode, out + err) for process in running for out, err in [process.communicate(timeout=30)]]
+
+    def test_a_pick_never_clears_a_poll_it_did_not_read(self):
+        def replace():
+            state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            state["poll"] = {"date": "2026-01-08", "options": ["noir", "pirate", "weather"]}
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (result,) = self.picks_while_held(1, replace)
+        self.assertEqual(result[0], 2, result)
+        self.assertRegex(result[1], r"replaced or already picked")
+        self.assertNotIn("theme=", result[1])
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["poll"], {"date": "2026-01-08", "options": ["noir", "pirate", "weather"]})
+        self.success("roll", self.draft(GOOD), "--pick", "2")                       # the new poll can still be picked
+
+    def test_one_poll_gives_one_pick_even_when_two_start_together(self):
+        results = self.picks_while_held(2, lambda: None)
+        self.assertEqual(sorted(code for code, _ in results), [0, 2], results)
+        self.assertEqual(sum("theme=" in text for _, text in results), 1)
+        self.assertIsNone(json.loads((self.home / "state.json").read_text(encoding="utf-8"))["poll"])
+
+    def state_file(self):
+        return json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+
+    def test_every_poll_opened_has_its_own_id_even_with_the_same_options(self):
+        args = ("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        first = self.facts(*args)["options"], self.state_file()["poll"]
+        second = self.facts(*args)["options"], self.state_file()["poll"]
+        self.assertEqual((first[0], first[1]["date"], first[1]["options"]), (second[0], second[1]["date"], second[1]["options"]))
+        self.assertTrue(first[1]["id"] and second[1]["id"])
+        self.assertNotEqual(first[1]["id"], second[1]["id"])
+
+    def test_a_pick_never_clears_a_same_day_replacement_with_the_same_options(self):
+        def replace():                                  # what a second default poll today writes: same date and options, new id
+            state = self.state_file()
+            state["poll"]["id"] = "replacement"
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (result,) = self.picks_while_held(1, replace)
+        self.assertEqual(result[0], 2, result)
+        self.assertRegex(result[1], r"replaced or already picked")
+        self.assertEqual(self.state_file()["poll"]["id"], "replacement")
+        self.success("roll", self.draft(GOOD), "--pick", "2")                       # the new poll can still be picked
+
+    def test_an_unchanged_poll_is_picked_and_closed(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "1")["picked"], "1")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_the_poll_id_survives_other_state_changes(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        before = self.state_file()["poll"]
+        self.success("roll", self.draft(GOOD), "--seed", "s2")                      # a natural 20 banks inspiration
+        self.success("campaign", "start", "pirate", "--now", "2026-01-07T12:00:00Z")
+        state = self.state_file()
+        self.assertEqual((state["poll"], state["inspiration"]), (before, 1))
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "1")["picked"], "1")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_a_poll_from_before_ids_can_be_picked_and_is_closed(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"inspiration": 0, "campaign": None, "poll": {"date": "2026-01-07", "options": ["noir", "pirate", "weather"]}}), encoding="utf-8")
+        self.assertEqual(self.facts("roll", self.draft(GOOD), "--pick", "2")["theme"], "pirate")
+        self.assertIsNone(self.state_file()["poll"])
+
+    def test_a_pick_of_a_poll_from_before_ids_never_clears_its_replacement(self):
+        import fcntl
+        import time
+        old = {"date": "2026-01-07", "options": ["noir", "pirate", "weather"]}
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"inspiration": 0, "campaign": None, "poll": old}), encoding="utf-8")
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        handle = os.open(self.home, os.O_RDONLY)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            process = subprocess.Popen([sys.executable, str(SCRIPT), "--home", str(self.home), "roll", self.draft(GOOD), "--pick", "2"],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+            time.sleep(1.0)
+            state = self.state_file()
+            state["poll"] = {**old, "id": "replacement"}                            # a new poll, even with the same options
+            (self.home / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        finally:
+            os.close(handle)
+        out, err = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 2, out + err)
+        self.assertRegex(out + err, r"replaced or already picked")
+        self.assertEqual(self.state_file()["poll"], {**old, "id": "replacement"})
+
+    def test_a_finished_pick_does_not_take_a_later_poll_with_it(self):
+        self.success("poll", "--seed", "a", "--now", "2026-01-07T12:00:00Z")
+        self.success("roll", self.draft(GOOD), "--pick", "1")
+        later = self.facts("poll", "--seed", "b", "--now", "2026-01-08T12:00:00Z")
+        state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(",".join(state["poll"]["options"]), later["options"])
+
+    def test_a_save_with_history_in_the_status_home_does_not_wait_on_itself(self):
+        if os.name != "posix":
+            self.skipTest("advisory locks are POSIX only")
+        good = self.draft(GOOD)
+        link = self.tmp / "home-link"
+        (self.tmp / "elsewhere").mkdir()
+        for index, (where, name) in enumerate(((self.home, "same path"), (link, "symlink"), (self.tmp / "elsewhere", "separate folder"))):
+            with self.subTest(name):
+                self.configure(history=str(where))
+                if not link.exists():
+                    link.symlink_to(self.home)
+                self.success("save", good, "--notes", "all", "--date", f"2026-01-{index + 5:02d}", "--now", f"2026-01-{index + 5:02d}T22:00:00Z")
+                self.assertTrue((Path(where) / f"2026-01-{index + 5:02d}.md").is_file())
+                self.success("note", f"after the {name} save")                    # the home lock was let go
+        lines = [line for _, line in self.notes()]                              # each save used the note before it
+        self.assertEqual(len(lines), 1)
+        self.assertIn("after the separate folder save", lines[0])
+
+    def test_notes_and_achievements_written_at_the_same_moment_all_survive(self):
+        self.configure(achievements={"announce": "heads-up"})
+        good = self.draft(GOOD)
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        command = [sys.executable, str(SCRIPT), "--home", str(self.home)]
+        self.success("note", "already waiting")
+        running = [subprocess.Popen([*command, "note", f"note number {number}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=environment) for number in range(6)]
+        running.append(subprocess.Popen([*command, "save", good, "--notes", "none", "--now", "2026-01-05T22:00:00Z"], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment))
+        running += [subprocess.Popen([*command, "note", f"note number {number}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, env=environment) for number in range(6, 12)]
+        for process in running:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, out + err)
+        lines = [line for _, line in self.notes()]
+        self.assertEqual(sum("note number" in line for line in lines), 12, lines)
+        self.assertEqual(sum("already waiting" in line for line in lines), 1)
+        self.assertEqual(sum("Achievement unlocked: First of many" in line for line in lines), 1)
+
+    def test_a_campaign_and_a_poll_started_at_the_same_moment_both_stick(self):
+        environment = {key: value for key, value in os.environ.items() if key != "SLACK_STANDUP_HOME"}
+        command = [sys.executable, str(SCRIPT), "--home", str(self.home)]
+        for attempt in range(5):
+            shutil.rmtree(self.home, True)
+            pair = [subprocess.Popen([*command, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+                    for args in (("campaign", "start", "noir", "--now", "2026-01-07T12:00:00Z"), ("poll", "--now", "2026-01-07T12:00:00Z"))]
+            for process in pair:
+                out, err = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 0, out + err)
+            state = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["campaign"]["theme"], "noir", attempt)
+            self.assertEqual(len(state["poll"]["options"]), 3, attempt)
+
+    def test_dice_achievements_need_the_roll_on_record(self):
+        plain = self.draft(GOOD, "plain.md")
+        themed_text = GOOD
+        for label, line in self.themed("dungeon-master").items():
+            themed_text = themed_text.replace(f"*{label}*", line)
+        themed = self.draft(themed_text, "themed.md")
+        out = self.success("save", plain, "--themed", themed, "--theme", "dungeon-master", "--now", "2026-01-05T22:00:00Z").stdout
+        self.assertNotIn("Natural 20", out)
+        out = self.success("save", plain, "--themed", themed, "--theme", "dungeon-master", "--roll", "20", "--now", "2026-01-06T22:00:00Z").stdout
+        self.assertIn("achievement=Natural 20: Rolled a natural 20 for a theme.", out)
+        counts, earned, to_come = self.streaks("2026-01-06T23:00:00Z")
+        self.assertEqual(counts["themed"], "2")
+        self.assertEqual(to_come["every-theme"][1], "1 of 13")
+        self.assertEqual(to_come["themed-5"][1], "2 of 5")
+
+    def test_achievements_can_be_switched_off(self):
+        self.configure(achievements={"enabled": False})
+        out = self.success("save", self.draft(GOOD), "--now", "2026-01-05T22:00:00Z").stdout
+        self.assertNotIn("achievement=", out)
+        self.assertFalse((self.home / "history" / "achievements.json").exists())
+        listing = self.success("streaks", "--now", "2026-01-05T23:00:00Z").stdout
+        self.assertIn("statuses=1", listing)
+        self.assertNotIn("-- earned", listing)
+        self.assertNotIn('"streaks"', self.success("hints").stdout)
+        for settings, pattern in (({"enabled": "yes"}, r"achievements 'enabled' must be true or false"),
+                                  ({"announce": "loud"}, r"achievements 'announce' must be notes, heads-up or off"),
+                                  ({"volume": 11}, r"unknown achievements setting 'volume'")):
+            with self.subTest(settings=settings):
+                self.configure(achievements=settings)
+                self.rejected("streaks", pattern=pattern, status=2)
+
+    def test_every_built_in_achievement_is_well_formed_and_documented(self):
+        pack = json.loads((SKILL / "assets" / "achievements.json").read_text(encoding="utf-8"))["achievements"]
+        known = {"statuses", "posting_streak", "shipping_streak", "unblocked_streak", "shipped_in_one", "rolled", "themed", "every_theme", "festive"}
+        self.assertEqual(len({item["id"] for item in pack}), len(pack))
+        guide = (SKILL / "references" / "games.md").read_text(encoding="utf-8")
+        for item in pack:
+            with self.subTest(achievement=item["id"]):
+                self.assertEqual(set(item), {"id", "name", "line", "rule"})
+                (measure, target), = item["rule"].items()
+                self.assertIn(measure, known)
+                self.assertGreaterEqual(target, 1)
+                self.assertIn(item["name"], guide)
 
     # ------------------------------------------------------------ the skill stays generic
 

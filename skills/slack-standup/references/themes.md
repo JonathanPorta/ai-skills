@@ -130,6 +130,11 @@ outage, postmortem and the like) and says why. Do not offer a theme that day.
 under the draft: no themed one in a while, say "roll for it". Never ask it as a
 question that holds up the draft, and never when `themes.offer` is `never`.
 
+### More than one day
+
+A theme can run for a week as a campaign, and the team can choose one by poll.
+Both are in [campaigns, polls, streaks and achievements](games.md).
+
 ## Your own themes
 
 Add them under `themes.custom` in `config.json`:

@@ -29,7 +29,7 @@ Find this skill's installed path and call its helper `STANDUP`
 | What | Where | Holds |
 |---|---|---|
 | Status home | `--home`, `$SLACK_STANDUP_HOME`, else `~/.slack-standup` | `config.json`, `inbox.md`, `state.json` |
-| History | `history` in `config.json`, else `history/` in the home | Each posted status, and `log.json` |
+| History | `history` in `config.json`, else `history/` in the home | Each posted status, `log.json` and `achievements.json` |
 | Profile | `profile` in `config.json`, else `profile.md` in the home | The user's own instructions, in prose |
 | Draft | The AI scratch directory, by way of the [oneoff](../oneoff/SKILL.md) skill | The status file you show the user |
 
@@ -119,6 +119,7 @@ Leave out a section that has nothing in it.
    one added after the draft was written, stays waiting for the next status.
    With notes waiting and no `--notes`, nothing is saved. Use `--replace` to
    correct a status already saved that day.
+   When it prints an `achievement=` line, pass that on in one line.
 
 **Asking again the same day is normal.** People check how their status is shaping
 up before they post it. Every run is a fresh preview: gather the evidence again,
@@ -164,6 +165,23 @@ on one. In short:
 - **Plain twin, again.** `lint FESTIVE_FILE --occasion ID --plain PLAIN_FILE`,
   both files handed over, `save PLAIN_FILE --themed FESTIVE_FILE --occasion ID`.
 - **Dates are facts.** Add the user's own occasions only with dates they confirmed.
+
+## Campaigns, polls and streaks
+
+Read [campaigns, polls, streaks and achievements](references/games.md) before
+using any of these. In short:
+
+- **A campaign** is one theme for a run of working days ("pirate week").
+  `campaign start THEME` begins one; while `window` prints a `campaign=` line,
+  write the themed twin each day without being asked again, taking the theme
+  from `roll PLAIN_FILE`. A serious day is still plain.
+- **A poll** lets the team choose: `poll` prints one line to add under Heads Up,
+  and when the user says which number won, `roll PLAIN_FILE --pick N` names the
+  theme. A serious day still stays plain, and the poll waits.
+- **Streaks and achievements** are worked out from the history, shown by
+  `streaks` when the user asks. They never steer a status: nothing moves to
+  Shipped, and no blocker is dropped, to keep one. Do not suggest posting to
+  keep a streak alive.
 
 ## Setting someone up
 
