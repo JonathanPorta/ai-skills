@@ -151,7 +151,7 @@ class ReviewTests(unittest.TestCase):
         out = self.tmp / "payload.json"
         self.success("payload", findings, "--diff", self.diff, "--mode", mode, *TARGET, "--head", HEAD, "--out", str(out), *extra)
         wrapped = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual(wrapped["target"], {"repo": "platform/infra", "pr": 9, "host": ""})
+        self.assertEqual(wrapped["target"], {"repo": "platform/infra", "pr": 9, "host": "github.com"})
         return wrapped["review"]
 
     # ------------------------------------------------------------ which lines can carry a comment
@@ -263,6 +263,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(out.read_text(encoding="utf-8"), DIFF)
         self.assertEqual({call["host"] for call in self.calls()}, {"git.example.com"})
         self.rejected("diff", "--repo", "not a repo", "--pr", "9", "--out", str(out), pattern=r"--repo must look like owner/name")
+        (self.bin / "head.txt").write_text("e" * 40, encoding="utf-8")            # a push between reading the head and the diff
+        self.rejected("diff", "--repo", "platform/infra", "--pr", "9", "--out", str(out), pattern=r"changed while it was being fetched \(eeeeeeeeeeee became b7ce967c50e5\)")
+        (self.bin / "head.txt").write_text(HEAD, encoding="utf-8")
         (self.bin / "fail").write_text("", encoding="utf-8")
         self.rejected("diff", "--repo", "platform/infra", "--pr", "9", "--out", str(out), pattern=r"gh api .* failed: gh: Not Found")
 
@@ -275,7 +278,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn("repos/platform/infra/pulls/9/reviews", sent[0]["args"])
         self.assertNotIn("event", json.loads(sent[0]["stdin"]))
-        self.assertIsNone(sent[0]["host"])
+        self.assertEqual(sent[0]["host"], "github.com")                         # the host is always explicit, never inherited
 
     def test_post_will_not_submit_unless_told_to(self):
         self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}), mode="gate")
@@ -285,7 +288,7 @@ class ReviewTests(unittest.TestCase):
         facts = self.facts("post", payload, "--repo", "platform/infra", "--pr", "9", "--submit")
         self.assertEqual(facts["state"], "COMMENTED")
         self.assertNotIn("next", facts)
-        odd = {"target": {"repo": "platform/infra", "pr": 9, "host": ""}, "review": {"commit_id": HEAD, "event": "MERGE"}}
+        odd = {"target": {"repo": "platform/infra", "pr": 9, "host": "github.com"}, "review": {"commit_id": HEAD, "event": "MERGE"}}
         self.rejected("post", self.write("odd.json", json.dumps(odd)), "--submit", pattern=r"unknown event 'MERGE'")
         self.rejected("post", self.write("bare.json", json.dumps({"commit_id": HEAD})), pattern=r"is not a review payload")
         self.rejected("post", self.write("other.json", '{"hello": 1}'), "--repo", "platform/infra", "--pr", "9", pattern=r"is not a review payload")
@@ -325,11 +328,23 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("stale=yes: the head moved to dddddddddddd", result.stdout)
 
+    def test_a_payload_remembers_the_host_it_was_built_for(self):
+        out = self.tmp / "enterprise.json"
+        found = self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"})
+        environment = {key: value for key, value in os.environ.items() if key not in ("GH_HOST", "PR_REVIEW_HOME")}
+        environment["PATH"] = str(self.bin) + os.pathsep + environment.get("PATH", "")
+        built = subprocess.run([sys.executable, str(SCRIPT), "payload", found, "--diff", self.diff, "--mode", "colleague", *TARGET, "--head", HEAD, "--out", str(out)],
+                               capture_output=True, text=True, timeout=30, env=dict(environment, GH_HOST="git.example.com"), stdin=subprocess.DEVNULL)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["target"]["host"], "git.example.com")
+        self.success("post", str(out))                                           # posted from a shell with no GH_HOST at all
+        self.assertEqual({call["host"] for call in self.calls()}, {"git.example.com"})
+
     def test_post_will_not_send_a_payload_to_another_pull_request(self):
         self.payload(self.findings({"path": "roles/indexer/tasks/main.yml", "line": 14, "comment": "x"}))
         payload = str(self.tmp / "payload.json")
         for extra in (("--pr", "10"), ("--repo", "platform/other"), ("--host", "git.example.com")):
-            self.rejected("post", payload, *extra, pattern=r"was built for platform/infra#9, not for the pull request named here")
+            self.rejected("post", payload, *extra, pattern=r"was built for platform/infra#9 on github.com, not for the pull request named here")
         self.assertEqual(self.calls(), [])
         self.success("post", payload, "--repo", "platform/infra", "--pr", "9")
 
@@ -338,11 +353,14 @@ class ReviewTests(unittest.TestCase):
                'index 1111111..2222222 100644\n--- "a/caf\\303\\251 notes.txt"\n+++ "b/caf\\303\\251 notes.txt"\n'
                '@@ -1,1 +1,3 @@\n one\n+two\u2028+still line two\n+three\n'
                'diff --git a/with space.md b/with space.md\nindex 1111111..2222222 100644\n--- a/with space.md\t\n+++ b/with space.md\t\n'
+               '@@ -1,1 +1,2 @@\n one\n+two\n'
+               'diff --git a/trailing  b/trailing \nindex 1111111..2222222 100644\n--- a/trailing \t\n+++ b/trailing \t\n'
                '@@ -1,1 +1,2 @@\n one\n+two\n')
         path = self.write("odd.diff", odd)
         table = {(row[0], row[1]): row[2] for row in (line.split("\t") for line in self.success("lines", path).stdout.splitlines())}
         self.assertEqual(table[("café notes.txt", "RIGHT")], "1-3")              # the real name, and U+2028 is part of line 2
         self.assertEqual(table[("with space.md", "RIGHT")], "1-2")
+        self.assertEqual(table[("trailing ", "RIGHT")], "1-2")                    # the space at the end is part of the name
         found = self.findings({"path": "café notes.txt", "line": 3, "comment": "x"}, {"path": "café notes.txt", "line": 4, "comment": "y"})
         rows = [line.split("\t")[1] for line in self.success("check", found, "--diff", path).stdout.splitlines()[:-1]]
         self.assertEqual(rows, ["inline", "summary"])

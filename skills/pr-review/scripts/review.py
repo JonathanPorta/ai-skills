@@ -64,9 +64,9 @@ def commentable_lines(diff: str) -> dict[str, dict[str, set[int]]]:
         if line.startswith("diff --git "):
             current, before, in_hunk = None, None, False
         elif not in_hunk and line.startswith("--- "):
-            before = bare(line[4:].strip(), "a/")
+            before = bare(line[4:], "a/")
         elif not in_hunk and line.startswith("+++ "):
-            name = bare(line[4:].strip(), "b/") or before
+            name = bare(line[4:], "b/") or before
             current = files.setdefault(name, {"RIGHT": set(), "LEFT": set()}) if name else None
         else:
             match = HUNK.match(line)
@@ -94,8 +94,11 @@ GIT_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 
 def unquote_path(name: str) -> str:
     """A path as Git prints it in a diff header. Git wraps a path in quotes and escapes it (octal bytes for
     anything outside ASCII) when it holds special characters; an ordinary path is returned unchanged."""
-    name = name.split("\t")[0] if not name.startswith('"') else name
-    if not (len(name) >= 2 and name.startswith('"') and name.endswith('"')):
+    name = name.rstrip("\r")
+    if not name.startswith('"'):
+        return name.split("\t")[0]                            # Git ends a name that has spaces with a tab; the spaces are the name's
+    name = name[:name.rfind('"') + 1]
+    if len(name) < 2:
         return name
     raw, body, index = bytearray(), name[1:-1], 0
     while index < len(body):
@@ -265,6 +268,12 @@ def json_pages(text: str) -> list:
     return items
 
 
+def effective_host(named: str | None) -> str:
+    """The host a command will really talk to: the one named, else gh's GH_HOST, else github.com. It is written into
+    the payload, so posting from another shell cannot send a review to a different server."""
+    return named or os.environ.get("GH_HOST") or "github.com"
+
+
 def pull_head(repo: str, number: int, host: str | None) -> str:
     return run_gh(["api", f"repos/{repo}/pulls/{number}", "--jq", ".head.sha"], host).strip()
 
@@ -281,8 +290,12 @@ def check_target(repo: str, number: int) -> None:
 def command_diff(args: argparse.Namespace) -> int:
     """Fetch a pull request's diff and its head commit, so the other commands need no network."""
     check_target(args.repo, args.pr)
-    diff = run_gh(["api", f"repos/{args.repo}/pulls/{args.pr}", "-H", "Accept: application/vnd.github.v3.diff"], args.host)
-    facts = json.loads(run_gh(["api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", "{head: .head.sha, base: .base.sha, author: .user.login, state: .state, draft: .draft}"], args.host))
+    host = effective_host(args.host)
+    before = pull_head(args.repo, args.pr, host)
+    diff = run_gh(["api", f"repos/{args.repo}/pulls/{args.pr}", "-H", "Accept: application/vnd.github.v3.diff"], host)
+    facts = json.loads(run_gh(["api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", "{head: .head.sha, base: .base.sha, author: .user.login, state: .state, draft: .draft}"], host))
+    if facts["head"] != before:
+        raise Problem(f"{args.repo}#{args.pr} changed while it was being fetched ({before[:12]} became {facts['head'][:12]}). Run diff again")
     out = Path(args.out)
     out.write_text(diff, encoding="utf-8")
     lines = commentable_lines(diff)
@@ -341,7 +354,7 @@ def command_payload(args: argparse.Namespace) -> int:
         raise Problem("nothing to say: the findings file has no summary and no findings")
     footer = read_text(args.footer_file, "footer file").strip() if args.footer_file else (args.footer or "").strip()
     payload, moved = build_payload(document, commentable_lines(read_text(args.diff, "diff")), args.mode, args.head, args.event, footer)
-    wrapped = {"target": {"repo": args.repo, "pr": args.pr, "host": args.host or ""}, "review": payload}
+    wrapped = {"target": {"repo": args.repo, "pr": args.pr, "host": effective_host(args.host)}, "review": payload}
     Path(args.out).write_text(json.dumps(wrapped, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"payload={args.out}")
     print(f"for={args.repo}#{args.pr} at {args.head[:12]}")
@@ -363,12 +376,12 @@ def command_post(args: argparse.Namespace) -> int:
     payload = wrapped.get("review") if isinstance(wrapped, dict) else None
     if not isinstance(target, dict) or not isinstance(payload, dict) or "commit_id" not in payload:
         raise Problem(f"{args.payload} is not a review payload; make one with the payload command")
-    repo, number, host = str(target.get("repo", "")), target.get("pr"), target.get("host") or None
+    repo, number, host = str(target.get("repo", "")), target.get("pr"), target.get("host") or "github.com"
     if not isinstance(number, int) or isinstance(number, bool):
         raise Problem(f"{args.payload} does not say which pull request it is for")
     check_target(repo, number)
-    if (args.repo and args.repo != repo) or (args.pr is not None and args.pr != number) or (args.host and args.host != (host or "")):
-        raise Problem(f"{args.payload} was built for {repo}#{number}" + (f" on {host}" if host else "") + ", not for the pull request named here")
+    if (args.repo and args.repo != repo) or (args.pr is not None and args.pr != number) or (args.host and args.host != host):
+        raise Problem(f"{args.payload} was built for {repo}#{number} on {host}, not for the pull request named here")
     event = payload.get("event")
     if event is not None and event not in EVENTS:
         raise Problem(f"{args.payload}: unknown event {event!r}")
