@@ -1,6 +1,6 @@
 ---
 name: slack-standup
-description: "Draft a daily standup status for Slack from evidence, in four sections (Shipped, WIP'd, Blocked, Heads Up), with every pull request, ticket and wiki page written as a named Markdown link. Use whenever the user asks for their status in plain words, with no command needed: 'need my Slack status', 'what does my status look like', 'standup', 'daily status', 'handoff update', 'end-of-day summary'; also to note something for the next status or to check a draft's format. Safe to run several times a day as a preview. Reads pull requests, tickets such as Jira, pages such as Confluence, local notes, other agent sessions and the user's own profile of instructions; checks the draft with a bundled helper; hands back a file and a copy command; never posts."
+description: "Draft a daily standup status for Slack from evidence, in four sections (Shipped, WIP'd, Blocked, Heads Up), with every pull request, ticket and wiki page written as a named Markdown link. Use whenever the user asks for their status in plain words, with no command needed: 'need my Slack status', 'what does my status look like', 'standup', 'daily status', 'handoff update', 'end-of-day summary'; also 'give it a theme' or 'roll for it' (a d20 picks a voice such as pirate or noir, facts untouched), to note something for the next status, or to check a draft's format. Safe to run several times a day as a preview. Reads pull requests, tickets such as Jira, pages such as Confluence, local notes, other agent sessions and the user's own profile of instructions; checks the draft with a bundled helper; hands back a file and a copy command; never posts."
 ---
 
 # Slack standup
@@ -28,7 +28,8 @@ Find this skill's installed path and call its helper `STANDUP`
 
 | What | Where | Holds |
 |---|---|---|
-| Status home | `--home`, `$SLACK_STANDUP_HOME`, else `~/.slack-standup` | `config.json`, `inbox.md`, `history/` |
+| Status home | `--home`, `$SLACK_STANDUP_HOME`, else `~/.slack-standup` | `config.json`, `inbox.md`, `state.json` |
+| History | `history` in `config.json`, else `history/` in the home | Each posted status, and `log.json` |
 | Profile | `profile` in `config.json`, else `profile.md` in the home | The user's own instructions, in prose |
 | Draft | The AI scratch directory, by way of the [oneoff](../oneoff/SKILL.md) skill | The status file you show the user |
 
@@ -89,7 +90,9 @@ Leave out a section that has nothing in it.
 4. **Account for the last status.** Every item that was under WIP'd or Blocked
    last time either moves to Shipped, or appears again with its state today.
    Drop one only when the work was abandoned, and say that once under Heads Up.
-5. **Sort and write** the lines by the rules below.
+5. **Sort and write** the lines by the rules below. Take the heading lines from
+   `python3 "$STANDUP" headings` and use them exactly: it applies the heading
+   style and, when the user has emoji switched on, makes that draw.
 6. **Check.** Write the draft to a file and run `python3 "$STANDUP" lint FILE`.
    Fix every error. A warning about length is a prompt to trim, not a failure.
 7. **Hand it over.** The file is the deliverable. In the conversation give, in
@@ -102,11 +105,17 @@ Leave out a section that has nothing in it.
    - a few short notes, outside the draft: anything you found that the user may
      not expect, what other agent sessions showed, how fresh each number is, what
      you could not read, and what is one step from Shipped (reviewed and clean,
-     waiting only on the user), so they can act before posting.
+     waiting only on the user), so they can act before posting. When `window`
+     printed `nudge=yes`, add one line: no themed status in a while, say "roll
+     for it";
+   - the output of `python3 "$STANDUP" hints` (add `--theme ID` after a themed
+     draft): a short list of what the user can say next, so they know what is
+     possible without reading this file. It prints nothing when they have
+     switched hints off.
 8. **File it** only after the user says they posted it (or asks you to save):
    `python3 "$STANDUP" save FILE --notes IDS`, where `IDS` are the ids of the
    notes that status used (`all` and `none` also work). That stores it in
-   `history/` and files those notes with it. A note the status did not use, or
+   the history folder and files those notes with it. A note the status did not use, or
    one added after the draft was written, stays waiting for the next status.
    With notes waiting and no `--notes`, nothing is saved. Use `--replace` to
    correct a status already saved that day.
@@ -118,6 +127,27 @@ until the status is posted, so the window does not move and no note is used up.
 
 To keep something for the next status at any time ("note for standup: ..."), run
 `python3 "$STANDUP" note "text"`. It goes under Heads Up unless it is progress.
+
+## Emoji and themes
+
+Both are dressing on a status that is already correct, and neither is ever
+applied unasked. Read [emoji, themes and dice](references/themes.md) before using
+either. In short:
+
+- **Emoji on headings** follow the user's settings: off, always, or some
+  percentage of the time. The helper makes the draw (`headings`).
+- **A theme** is asked for in plain words ("give it a theme", "roll for it"). Write
+  and check the plain status first. `python3 "$STANDUP" roll PLAIN_FILE` rolls a
+  twenty-sided die and names the theme; repeat its `say=` line to the user.
+  `theme ID` prints the brief to write from. Check the result with
+  `lint THEMED_FILE --theme ID --plain PLAIN_FILE`, then hand over both files,
+  each with its copy command. When the roll printed a surge (`surge=` is not
+  `none`), add `--surge SURGE` to `theme`, `lint` and `save`.
+- **The facts do not move.** Links, ticket keys, numbers, dates, names and `code`
+  are identical in both. A Blocked item still says who and since when in plain
+  words. Teammates' names are never themed.
+- **Not on a serious day.** `roll` declines when the status mentions an incident
+  or an outage. Do not offer a theme then.
 
 ## Lines
 
@@ -202,5 +232,6 @@ Never write a draft into the current project, the home directory or a notes
 folder, and never change the ai-scratch settings from here. The profile may name
 a different place.
 
-The draft is a working copy. The record is `history/` in the status home, written
-by `save`.
+The draft is a working copy. The record is the history folder, written by `save`:
+`history/` in the status home unless `history` in `config.json` points elsewhere,
+such as a notes folder.

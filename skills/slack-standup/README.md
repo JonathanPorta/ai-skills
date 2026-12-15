@@ -21,6 +21,12 @@ No command is needed: ask in plain words ("need my Slack status") as often as yo
 like. Each run is a preview from fresh evidence, and nothing is filed until you
 say it is posted.
 
+Say "give it a theme" and a twenty-sided die picks a voice (pirate, noir, patch
+notes, a Dungeon Master on a natural 20) for the same status, with every link and
+number untouched and the plain version handed over beside it. Emoji on headings
+can be off, on, or on some percentage of the time. See
+[emoji, themes and dice](references/themes.md).
+
 Read [SKILL.md](SKILL.md) for the agent procedure, [configuration](references/configuration.md)
 for the local files, [writing lines](references/writing-lines.md) for examples, and
 [evaluation](references/evaluation.md) for judging real statuses.
@@ -36,6 +42,7 @@ The skill is generic. Everything about you stays on your machine:
 - **Settings:** `~/.slack-standup/config.json` renames the headings, picks the
   heading and link form, and sets limits.
 - **History and notes:** each posted status and the notes waiting for the next one.
+  History lives in `~/.slack-standup/history/`, or in any folder `config.json` names.
 
 The profile can also list where your other coding agents keep their session logs,
 so a status picks up work done in sessions the current one never saw.
@@ -48,12 +55,16 @@ so a status picks up work done in sessions the current one never saw.
   - `profile` prints where the profile is.
   - `window` prints the reporting window since the last saved status.
   - `note` and `inbox` keep and list notes for the next status.
-  - `lint` checks a draft: section order, bullets, link form and link text.
+  - `headings` prints the heading lines for a status, with emoji when the settings and the draw say so.
+  - `roll`, `theme` and `transform` roll for a theme, print its brief, and apply a theme done by rule.
+  - `hints` prints what you can say next, so the features are discoverable.
+  - `lint` checks a draft: section order, bullets, link form and link text; with `--theme` and `--plain`,
+    that a themed draft kept every fact of its plain twin.
   - `copy-command` prints the one command that copies a draft to the clipboard. It never runs it.
   - `save` files a posted status together with the notes it used (`--notes`), and leaves the other notes
     waiting. `last` prints the latest.
-- `assets/`: icon, example settings, example profile, and a complete example status.
-- `references/`: configuration, line-writing examples, and the evaluation checklist.
+- `assets/`: icon, example settings, example profile, a complete example status, and the built-in theme pack.
+- `references/`: configuration, line-writing examples, emoji and themes, and the evaluation checklist.
 
 A draft always goes to a file. With the sibling [oneoff](../oneoff/) skill
 installed it is written and handed over that skill's way, in the AI scratch
@@ -67,5 +78,9 @@ Run `make check` from the repository root. The tests cover the reporting window
 across weekends and time off, notes, history, refusal to overwrite, every lint
 rule (headings, order, empty sections, bullets, bare URLs, link text for pull
 requests, merge requests, issues and tickets, banned phrases, limits), renamed and
-extra sections, both link forms, and that the shipped example passes its own check.
+extra sections, both link forms, emoji settings and their draw, the die (bonus,
+advantage, the two special faces, inspiration, surges, quiet days), every built-in
+theme, the plain-twin check in both directions, the Pig Latin transform and the
+names it must not touch, a save that fails part-way leaving the earlier record intact, a history folder elsewhere,
+and that the shipped examples pass their own check.
 They verify form. Whether a status is true is judged against its sources.
