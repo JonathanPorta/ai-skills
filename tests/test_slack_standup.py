@@ -836,6 +836,23 @@ class StandupTests(unittest.TestCase):
         self.assertRegex(out.splitlines()[0], r"^:pig(_nose)?: \*Shipped\*$")
         self.success("lint", self.draft(out, "pig.md"), "--theme", "pig-latin", "--plain", plain)
 
+    def test_a_custom_theme_with_a_transform_is_run_with_its_own_settings(self):
+        space = {"id": "space-pig", "name": "Space pig", "voice": "Oink in orbit.", "rolls": None, "transform": "pig-latin",
+                 "headings": ["Victories", "Campaigns", "Sieges", "Dispatches"], "emoji": [":rocket:"]}
+        self.configure(themes={"custom": [space, {"id": "plain-voice", "name": "Plain", "voice": "Plain."}]})
+        plain = self.draft("*Shipped*\n- Fixed the quick build. Merged 14:20 UTC.\n*Blocked*\n- Waiting on Grace.\n", "plain.md")
+        out = self.success("transform", "pig-latin", plain, "--theme", "space-pig", "--seed", "fixed").stdout
+        self.assertEqual(out.splitlines()[0], ":rocket: *Victories*")
+        self.assertIn("- Fixed ethay ickquay uildbay.", out)
+        themed = self.draft(out, "space-pig.md")
+        self.success("lint", themed, "--theme", "space-pig", "--plain", plain)
+        self.success("save", plain, "--themed", themed, "--theme", "space-pig", "--now", "2026-01-05T23:00:00Z")
+        ducks = self.success("transform", "pig-latin", plain, "--theme", "space-pig", "--surge", "ducks", "--seed", "fixed").stdout
+        self.assertEqual(ducks.splitlines()[0], ":duck: *Victories*")
+        self.assertTrue(self.success("transform", "pig-latin", plain, "--seed", "fixed").stdout.startswith(":pig"))   # without it: as before
+        self.rejected("transform", "pig-latin", plain, "--theme", "plain-voice", pattern=r"'plain-voice' does not use the transform", status=2)
+        self.rejected("transform", "pig-latin", plain, "--theme", "nobody", pattern=r"no theme called 'nobody'", status=2)
+
     def test_pig_latin_never_renames_a_person(self):
         text = "*Blocked*\n- Grace is waiting on Alice since Monday. Alice said the vendor is slow.\n"
         out = self.success("transform", "pig-latin", self.draft(text, "plain.md"), "--seed", "fixed").stdout

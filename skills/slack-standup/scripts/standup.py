@@ -848,9 +848,14 @@ def command_theme(args: argparse.Namespace, home: Path, config: dict) -> int:
 
 def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int:
     """Rewrite a plain status mechanically. Headings become the theme's, bullets are transformed, facts are untouched."""
-    theme = next((item for item in all_themes(config) if item.get("transform") == args.name), None)
-    if theme is None:
-        raise Problem(f"no theme uses the transform '{args.name}'")
+    if args.theme:
+        theme = find_theme(config, args.theme)
+        if theme.get("transform") != args.name:
+            raise Problem(f"the theme '{args.theme}' does not use the transform '{args.name}'")
+    else:
+        theme = next((item for item in all_themes(config) if item.get("transform") == args.name), None)
+        if theme is None:
+            raise Problem(f"no theme uses the transform '{args.name}'")
     text = read_draft(Path(args.file))
     seed = args.seed or now_utc(args).date().isoformat()
     headings = dict(themed_headings(config, theme, args.surge, seed))
@@ -1320,6 +1325,7 @@ def main() -> int:
     transform = add("transform", command_transform, "Rewrite a plain status mechanically for a theme that is done by rule.")
     transform.add_argument("name", choices=TRANSFORMS)
     transform.add_argument("file")
+    transform.add_argument("--theme", help="the theme whose headings and emoji to use, for a custom theme with this transform")
     transform.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     transform.add_argument("--seed", help=argparse.SUPPRESS)
     transform.add_argument("--now", help=argparse.SUPPRESS)
