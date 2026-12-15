@@ -531,7 +531,7 @@ def themed_config(config: dict, theme: dict, surge: str | None = None) -> dict:
     """The settings a themed draft is checked against: the theme's heading names and its emoji."""
     themed = copy.deepcopy(config)
     names = theme.get("headings") or []
-    if names and len(names) == len(config["sections"]):
+    if names and len(names) == len(config["sections"]) and not set(names) & set(config["extra_sections"]):
         renamed = dict(zip(config["sections"], names))
         themed["sections"] = list(names)
         themed["emoji"]["sections"] = {renamed.get(label, label): choices
@@ -578,6 +578,14 @@ def facts_of(text: str, style: str) -> tuple[Counter, Counter, Counter]:
 DRESSING = re.compile(r":(?=[a-z0-9_+\-]*[a-z])[a-z0-9_+\-]+:|[0-9#*]\ufe0f?\u20e3")   # emoji shortcodes and keycaps can hold a digit; a time such as 14:20:05 is not one
 
 
+CODE_SPAN = re.compile(r"(`[^`\n]*`)")
+
+
+def undressed(text: str) -> str:
+    """Text without heading emoji. A code span is left exactly as it is, even when it looks like a shortcode."""
+    return "".join(part if index % 2 else DRESSING.sub("", part) for index, part in enumerate(CODE_SPAN.split(text)))
+
+
 def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]:
     """(which section, its lines) for each heading of a status, in order.
 
@@ -595,14 +603,14 @@ def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]
             continue
         if line.lstrip(" ").startswith("- ") or line.startswith(" "):
             if sections:
-                sections[-1][1].append(DRESSING.sub("", line))
+                sections[-1][1].append(undressed(line))
             continue
         label = heading_label(line, config)[0]
         said = ""
         if label is not None:
             styled = template.format(label)
             said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2) or ""
-        sections.append((labels.index(label) if label is not None else None, [DRESSING.sub("", said)]))
+        sections.append((labels.index(label) if label is not None else None, [undressed(said)]))
     return sections
 
 
@@ -646,11 +654,12 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
                 problems.append(f"{name} is an extra section and must stay exactly as the plain status has it")
             continue
         added += len(extra)
-        was, now = facts_of("\n".join(lines), style), facts_of("\n".join(kept), style)
-        problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
-        problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
-        problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
-        problems += [f"the themed status has code the plain one does not, under {name}: {code}" for code in now[2] - was[2]]
+        for plain_line, themed_line in zip(lines, kept):     # line by line, in order: two items may not trade facts
+            was, now = facts_of(plain_line, style), facts_of(themed_line, style)
+            problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
+            problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
+            problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
+            problems += [f"the themed status has code the plain one does not, under {name}: {code}" for code in now[2] - was[2]]
     if added > closing:
         problems.append(f"the themed status has {added} more lines than the plain one; a theme may add {closing}, at the end of a section")
     return problems
@@ -813,7 +822,7 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
         raise Problem(f"no theme uses the transform '{args.name}'")
     text = read_draft(Path(args.file))
     seed = args.seed or now_utc(args).date().isoformat()
-    headings = dict(themed_headings(config, theme, None, seed))
+    headings = dict(themed_headings(config, theme, args.surge, seed))
     template = HEADING_STYLES[config["heading_style"]]
     plain_section = False                                     # an extra section stays exactly as written
     for raw in text.splitlines():
@@ -1280,6 +1289,7 @@ def main() -> int:
     transform = add("transform", command_transform, "Rewrite a plain status mechanically for a theme that is done by rule.")
     transform.add_argument("name", choices=TRANSFORMS)
     transform.add_argument("file")
+    transform.add_argument("--surge", help="the surge the roll printed (surge=), when it was not none")
     transform.add_argument("--seed", help=argparse.SUPPRESS)
     transform.add_argument("--now", help=argparse.SUPPRESS)
     note = add("note", command_note, "Keep one note for the Heads Up section of the next status.")

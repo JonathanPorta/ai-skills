@@ -46,7 +46,8 @@ When the user says "give it a theme" or "roll for it":
    `theme ID --surge SURGE`, and the same `--surge SURGE` on `lint` and `save`.
    The headings and the closing bullet the brief prints then already carry it.
 4. Write the themed status to its own file. For a theme done by rule (Pig Latin),
-   run `standup.py transform pig-latin PLAIN_FILE` instead of writing it by hand.
+   run `standup.py transform pig-latin PLAIN_FILE` instead of writing it by hand
+   (with `--surge SURGE` when the roll printed one).
    The transform leaves every capitalised word as written, the first word of a
    sentence included, so it can never rename a person.
 5. `standup.py lint THEMED_FILE --theme ID --plain PLAIN_FILE` checks the headings
