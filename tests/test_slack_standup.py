@@ -595,6 +595,12 @@ class StandupTests(unittest.TestCase):
         self.assertEqual(self.banked(), 2)
         self.assertEqual(sorted(re.findall(r"inspiration=(\d)", text)[0] for _, text in results), ["1", "2"])
 
+    def test_a_reroll_is_not_spent_on_a_die_with_no_faces(self):
+        self.facts("roll", self.draft(GOOD), "--seed", "s2")                       # banks one
+        self.configure(themes={"disabled": [line.split("\t")[0] for line in self.success("theme").stdout.splitlines()]})
+        self.rejected("roll", self.draft(GOOD), "--reroll", "--seed", "s6", pattern=r"every theme is disabled", status=2)
+        self.assertEqual(self.banked(), 1)
+
     def test_two_rerolls_from_one_credit_give_one_success(self):
         if os.name != "posix":
             self.skipTest("advisory locks are POSIX only")
