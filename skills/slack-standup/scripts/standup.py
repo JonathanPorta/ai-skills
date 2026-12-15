@@ -421,6 +421,21 @@ def check_link(text: str, url: str, ticket: re.Pattern[str]) -> str | None:
     return None
 
 
+def heading_split(line: str, styled: str) -> tuple[re.Match[str], re.Match[str]] | None:
+    """(emoji before, emoji and ': text' after) at the first place the styled label stands as a whole heading.
+
+    The label may also sit inside the emoji's own shortcode (':ship: ship'), so every place is tried.
+    """
+    index = line.find(styled)
+    while index >= 0:
+        before = HEADING_BEFORE.fullmatch(line[:index])
+        after = HEADING_AFTER.fullmatch(line[index + len(styled):])
+        if before and after:
+            return before, after
+        index = line.find(styled, index + 1)
+    return None
+
+
 def heading_label(line: str, config: dict) -> tuple[str | None, str | None, str | None, str | None]:
     """(label, emoji before, emoji after, complaint).
 
@@ -430,13 +445,10 @@ def heading_label(line: str, config: dict) -> tuple[str | None, str | None, str 
     template = HEADING_STYLES[config["heading_style"]]
     for label in config["sections"] + config["extra_sections"]:
         styled = template.format(label)
-        index = line.find(styled)
-        if index < 0:
+        split = heading_split(line, styled)
+        if split is None:
             continue
-        before = HEADING_BEFORE.fullmatch(line[:index])
-        after = HEADING_AFTER.fullmatch(line[index + len(styled):])
-        if not before or not after:
-            continue
+        before, after = split
         if after.group(2) is not None and label in config["sections"]:
             continue
         return label, before.group(1), after.group(1), None
@@ -620,7 +632,7 @@ def fact_sections(text: str, config: dict) -> list[tuple[int | None, list[str]]]
         said = ""
         if label is not None:
             styled = template.format(label)
-            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2) or ""
+            said = heading_split(line, styled)[1].group(2) or ""
         sections.append((labels.index(label) if label is not None else None, [said]))
     return sections
 
@@ -850,7 +862,7 @@ def command_transform(args: argparse.Namespace, home: Path, config: dict) -> int
         if label:
             plain_section = label in config["extra_sections"]
             styled = template.format(label)
-            said = HEADING_AFTER.fullmatch(line[line.find(styled) + len(styled):]).group(2)     # an extra section's ': text'
+            said = heading_split(line, styled)[1].group(2)     # an extra section's ': text'
             print(headings[label] + (said if said is not None else ""))
         else:
             print(line)

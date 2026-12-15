@@ -766,6 +766,17 @@ class StandupTests(unittest.TestCase):
         self.rejected("save", plain, "--themed", self.draft(themed.replace("14:20", "20:14"), "swapped.md"), "--theme", "telegram",
                       pattern=r"lost the number 14:20", status=1)
 
+    def test_a_generated_heading_is_accepted_when_its_label_is_inside_its_emoji(self):
+        for style in ("plain", "bold-markdown", "bold-mrkdwn"):
+            with self.subTest(style=style):
+                self.configure(sections=["ship"], heading_style=style, emoji={"mode": "always", "sections": {"ship": [":ship:"]}})
+                _, lines = self.headings()
+                self.assertIn(":ship:", lines["ship"])
+                status = self.draft(self.status_from(lines), "ship.md")
+                self.success("lint", status)
+                self.success("save", status, "--date", "2026-01-12")
+                shutil.rmtree(self.home / "history", True)
+
     def test_a_rolled_surge_goes_through_the_whole_procedure(self):
         plain = self.draft(GOOD, "plain.md")
         brief = self.success("theme", "pirate", "--surge", "ducks", "--seed", "fixed").stdout
