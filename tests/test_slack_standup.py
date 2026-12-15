@@ -744,6 +744,28 @@ class StandupTests(unittest.TestCase):
         self.rejected("save", plain, "--themed", squeezed, "--theme", "telegram", pattern=pattern, status=1)
         self.assertFalse((self.home / "history").exists())
 
+    def test_a_number_is_compared_whole_and_a_full_stop_is_not_part_of_it(self):
+        plain_text = "*Shipped*\n- Latency is 1.25 seconds.\n- Delta is -3.\n- Merged 14:20 UTC.\n- Paid 1,200 on v2.3.1 for #412.\n- A 3-5 day range, a two-way fix.\n"
+        plain = self.draft(plain_text, "plain.md")
+        lines = self.themed("telegram")
+        themed = f"{lines['Shipped']}\n" + plain_text.split("\n", 1)[1]
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "telegram", "--plain", plain)
+        cases = (
+            ("1.25", "25.1", r"lost the number 1\.25 under Shipped"),
+            ("is -3.", "is +3.", r"lost the number -3 under Shipped"),
+            ("14:20", "20:14", r"lost the number 14:20 under Shipped"),
+            ("1,200", "12,00", r"lost the number 1,200 under Shipped"),
+            ("v2.3.1", "v2.1.3", r"lost the number 2\.3\.1 under Shipped"),
+            ("#412", "#142", r"lost the number 412 under Shipped"),
+            ("3-5", "5-3", r"lost the number 3-5 under Shipped"),
+        )
+        for old, new, pattern in cases:
+            with self.subTest(old=old):
+                broken = self.draft(themed.replace(old, new), "broken.md")
+                self.rejected("lint", broken, "--theme", "telegram", "--plain", plain, pattern=pattern, status=1)
+        self.rejected("save", plain, "--themed", self.draft(themed.replace("14:20", "20:14"), "swapped.md"), "--theme", "telegram",
+                      pattern=r"lost the number 14:20", status=1)
+
     def test_a_rolled_surge_goes_through_the_whole_procedure(self):
         plain = self.draft(GOOD, "plain.md")
         brief = self.success("theme", "pirate", "--surge", "ducks", "--seed", "fixed").stdout
