@@ -66,7 +66,8 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `setup_done` | `false` | Whether the [setup interview](setup-interview.md) has been run. Until it has, the hints offer it. |
 
 `standup.py configure --merge FILE` lays a JSON fragment over `config.json`:
-objects merge key by key, anything else replaces, `null` removes a key. The result
+objects merge key by key, anything else replaces (a list in a fragment replaces the
+stored list, so write the full list), `null` removes a key. The result
 is checked first, and a fragment that would break the settings changes nothing.
 `standup.py setup` prints a summary of what is set.
 

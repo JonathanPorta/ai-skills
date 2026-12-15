@@ -33,6 +33,7 @@ in two or three lines, then ask. One question at a time. Skip any they wave off.
 
 5. **Off limits.** "Anything I should never joke about, or a theme you would not
    want?" Add words to `themes.quiet_words` and theme ids to `themes.disabled`.
+   Write the whole list, not only the new entries (see "Writing it down").
 6. **Who reads it.** "Does anyone in the thread read English as a second language?"
    If yes, keep `intensity` at `seasoned` or below and note in the profile to
    suggest posting the plain twin as a reply for heavy themes.
@@ -46,6 +47,16 @@ in two or three lines, then ask. One question at a time. Skip any they wave off.
 - **Settings:** put what you learned in one JSON fragment and merge it with
   `standup.py configure --merge FILE`. It checks the result first and changes
   nothing if the fragment is wrong. Include `"setup_done": true`.
+- **Lists are replaced, not extended.** A list in a fragment replaces the stored
+  list. Read `config.json` in the status home first, and for every list you
+  touch write the full list: the entries already there plus the new ones. Two
+  cases matter. `occasions.enabled`, `occasions.disabled` and `occasions.custom`:
+  copy the existing opt-ins (for example `thanksgiving-us`) and every custom
+  occasion, then add yours. `themes.quiet_words`: if the file has no such key the
+  defaults apply (`incident`, `outage`, `sev1`, `sev2`, `postmortem`,
+  `rollback`), so write those as well as the new words. The same goes for
+  `themes.disabled` and `themes.custom`. Objects do merge key by key, so leave
+  out any key you are not changing.
 - **Prose:** interests that are not dates (a team they support, a running joke)
   go in the profile under a heading such as "Interests", in the user's words, so
   a later status can make one honest reference. Ask before you write to the profile.
@@ -69,5 +80,7 @@ the winter holidays, about a 3":
 }
 ```
 
-The interview can be run again at any time. Merging is additive: a new answer
-replaces the old setting and leaves the rest alone.
+The interview can be run again at any time. A new answer replaces the old
+setting and leaves other keys alone. The fragment above would replace an existing
+`occasions.enabled` and `occasions.custom`, so on a repeat run include the
+entries already stored along with the new ones.

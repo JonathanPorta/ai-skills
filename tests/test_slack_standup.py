@@ -594,6 +594,30 @@ class StandupTests(unittest.TestCase):
         self.success("lint", self.draft(self.status_from(lines)), "--theme", "space-opera")
         self.rejected("theme", "no-such-theme", pattern=r"no theme called 'no-such-theme'", status=2)
 
+    def test_a_disabled_theme_empties_every_face_it_claims_whoever_held_it(self):
+        def custom(theme_id, low, high):
+            return {"id": theme_id, "name": theme_id.title(), "voice": "Grand.", "rolls": [low, high],
+                    "headings": ["A", "B", "C", "D"], "emoji": ["\U0001FA90"], "closers": ["Onward."]}
+
+        def check(listing_has, expected, **themes):
+            self.configure(themes=themes)
+            listing = self.success("theme").stdout
+            for line in listing_has:
+                self.assertIn(line, listing)
+            path = self.draft(GOOD)
+            for seed, face in (("s37", "4"), ("s17", "5"), ("s6", "6")):    # natural 3, 4, 5, plus 1
+                result = self.facts("roll", path, "--seed", seed)
+                self.assertEqual(result["total"], face)
+                self.assertEqual(result["theme"], expected[face], (seed, face))
+
+        check(["noir\toff the die"], {"4": "nature", "5": "nature", "6": "nature"}, disabled=["noir"])
+        check(["space-opera\t4-5\t", "noir\toff the die"], {"4": "space-opera", "5": "space-opera", "6": "nature"},
+              custom=[custom("space-opera", 4, 5)])
+        check(["space-opera\toff the die", "noir\toff the die"], {"4": "nature", "5": "nature", "6": "nature"},
+              disabled=["space-opera"], custom=[custom("space-opera", 4, 5)])
+        check(["space-opera\toff the die", "ghost\t5\t", "noir\toff the die"], {"4": "ghost", "5": "ghost", "6": "nature"},
+              disabled=["space-opera"], custom=[custom("space-opera", 4, 5), custom("ghost", 5, 5)])
+
     def test_theme_emoji_can_be_switched_off_and_odd_section_counts_keep_their_names(self):
         self.configure(themes={"emoji": False})
         self.assertEqual(self.themed("pirate")["Shipped"], "*Plunder Aboard*")

@@ -630,7 +630,7 @@ def roll_table(config: dict) -> dict[int, dict]:
             continue
         for face in range(theme["rolls"][0], theme["rolls"][1] + 1):
             if theme["id"] in disabled:
-                table.pop(face, None) if table.get(face, {}).get("id") == theme["id"] else None
+                table.pop(face, None)       # whoever held the face: a disabled theme empties what it claims
             else:
                 table[face] = theme
     return table
