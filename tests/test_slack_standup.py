@@ -766,6 +766,20 @@ class StandupTests(unittest.TestCase):
         self.rejected("save", plain, "--themed", self.draft(themed.replace("14:20", "20:14"), "swapped.md"), "--theme", "telegram",
                       pattern=r"lost the number 14:20", status=1)
 
+    def test_links_are_compared_within_their_own_items(self):
+        refunds, vendor = "[Refund runbook](https://wiki.example.com/refunds)", "[Vendor runbook](https://wiki.example.com/vendor)"
+        plain_text = f"*Shipped*\n- Wrote the {refunds}.\n*Blocked*\n- Waiting on the {vendor}.\n"
+        plain = self.draft(plain_text, "plain.md")
+        lines = self.themed("telegram")
+        themed = plain_text.replace("*Shipped*", lines["Shipped"]).replace("*Blocked*", lines["Blocked"])
+        self.success("lint", self.draft(themed, "themed.md"), "--theme", "telegram", "--plain", plain)
+        swapped = self.draft(themed.replace(refunds, "@@").replace(vendor, refunds).replace("@@", vendor), "swapped.md")
+        result = self.rejected("lint", swapped, "--theme", "telegram", "--plain", plain, status=1)
+        self.assertIn("lost the link Refund runbook (https://wiki.example.com/refunds) under Shipped", result.stdout)
+        self.assertIn("has a link the plain one does not, under Blocked: Refund runbook", result.stdout)
+        self.rejected("save", plain, "--themed", swapped, "--theme", "telegram", pattern=r"lost the link Refund runbook", status=1)
+        self.assertFalse((self.home / "history").exists())
+
     def test_a_generated_heading_is_accepted_when_its_label_is_inside_its_emoji(self):
         for style in ("plain", "bold-markdown", "bold-mrkdwn"):
             with self.subTest(style=style):

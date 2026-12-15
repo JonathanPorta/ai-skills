@@ -646,8 +646,9 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
     """
     style = config["link_style"]
     before, after = facts_of(plain, style), facts_of(themed, style)
-    problems = [f"the themed status lost the link {text} ({url})" for text, url in before[0] - after[0]]
-    problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in after[0] - before[0]]
+    lost, gained = before[0] - after[0], after[0] - before[0]
+    problems = [f"the themed status lost the link {text} ({url})" for text, url in lost]
+    problems += [f"the themed status has a link the plain one does not: {text} ({url})" for text, url in gained]
     labels = config["sections"] + config["extra_sections"]
     mains = len(config["sections"])
     plain_sections = fact_sections(plain, config)
@@ -683,6 +684,8 @@ def twin_problems(plain: str, themed: str, config: dict, themed_settings: dict |
         added += len(extra)
         for plain_line, themed_line in zip(lines, kept):     # line by line, in order: two items may not trade facts
             was, now = facts_of(undressed(plain_line), style), facts_of(undressed(themed_line), style)
+            problems += [f"the themed status lost the link {text} ({url}) under {name}" for text, url in was[0] - now[0] - lost]   # moved, not gone
+            problems += [f"the themed status has a link the plain one does not, under {name}: {text} ({url})" for text, url in now[0] - was[0] - gained]
             problems += [f"the themed status lost the number {number} under {name}" for number in was[1] - now[1]]
             problems += [f"the themed status has a number the plain one does not, under {name}: {number}" for number in now[1] - was[1]]
             problems += [f"the themed status lost {code} under {name}" for code in was[2] - now[2]]
