@@ -355,6 +355,14 @@ class StandupTests(unittest.TestCase):
         started = self.tmp / "started"
         run_with_open_umask(started, "init")
         self.assertEqual((mode(started), mode(started / "history")), (0o700, 0o700))
+        outside = self.tmp / "notes"                                        # a profile kept outside the home, in a folder others can enter
+        outside.mkdir(mode=0o755)
+        outside.chmod(0o755)
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "config.json").write_text(json.dumps({"profile": str(outside / "Status.md")}), encoding="utf-8")
+        run_with_open_umask(elsewhere, "init")
+        self.assertEqual((mode(outside / "Status.md"), mode(outside)), (0o600, 0o755))
         theirs = self.tmp / "theirs"
         theirs.mkdir(mode=0o755)
         theirs.chmod(0o755)

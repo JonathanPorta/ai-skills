@@ -1221,7 +1221,7 @@ def command_init(args: argparse.Namespace, home: Path, config: dict) -> int:
         elif not target.parent.is_dir():
             raise Problem(f"cannot create {target}: its folder does not exist")
         else:
-            shutil.copyfile(ASSETS / source, target)
+            private_write(target, (ASSETS / source).read_text(encoding="utf-8"))     # 600 wherever it lives: a profile can sit in a notes folder
             print(f"created {target} (an example: replace its contents with your own)")
     return 0
 
