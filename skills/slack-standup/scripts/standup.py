@@ -1436,7 +1436,7 @@ def lint(text: str, config: dict) -> tuple[list[tuple[int, str]], list[tuple[int
         if config["times"]["show"] == "when-needed":
             clock = CLOCK_TIME.search(CODE_SPAN.sub(" ", reader_sees))
             if clock:
-                warnings.append((number, f"clock time '{clock.group(0).strip()}' on line {number}; a time belongs in the status only when the reader needs it "
+                warnings.append((number, f"clock time '{clock.group(0).strip()}'; a time belongs in the status only when the reader needs it "
                                          f"(a deadline, a window, when something broke), written plainly in {zone_label(config)} such as 'after 4pm'"))
         if len(reader_sees) > config["max_line_length"]:
             warnings.append((number, f"line reads as {len(reader_sees)} characters (limit {config['max_line_length']}); split or trim it"))

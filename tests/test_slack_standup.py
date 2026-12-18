@@ -428,7 +428,7 @@ class StandupTests(unittest.TestCase):
     def test_lint_warns_on_clock_times_by_default(self):
         for line in ("Merged 14:20 UTC.", "Merged at 2:20 PM.", "Merged 2026-01-05T15:00:00Z.", "Out until 09:30."):
             out = self.times_lint(line)
-            self.assertRegex(out, r"warning: clock time .* line 2; a time belongs in the status only when the reader needs it", line)
+            self.assertRegex(out, r"status\.md:2: warning: clock time '[^']+'; a time belongs in the status only when the reader needs it", line)
             self.assertIn("0 error(s), 1 warning(s)", out, line)
 
     def test_lint_does_not_warn_when_times_are_always_shown(self):
