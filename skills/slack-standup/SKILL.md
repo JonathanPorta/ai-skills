@@ -50,7 +50,7 @@ Leave out a section that has nothing in it.
 
 | Section | What belongs there | Each line ends with |
 |---|---|---|
-| **Shipped** | Finished since the last status: merged, released, deployed, published, decided. Reviews the user gave. | When it landed |
+| **Shipped** | Finished since the last status: merged, released, deployed, published, decided. Reviews the user gave. | That it landed, and where |
 | **WIP'd** | Touched since the last status and not finished. | Its state now and what it needs next |
 | **Blocked** | Cannot move without someone or something else. | Who or what it waits on, and since when |
 | **Heads Up** | What the team should know that is not progress: time off, a side quest, a bug found, a ticket filed, a risk, and anything personal the user chose to share (cookies baked, lasagnas eaten, how the GTA 6 playthrough is going). | Nothing extra |
@@ -68,7 +68,8 @@ Leave out a section that has nothing in it.
 1. **Read the profile and the settings.** `python3 "$STANDUP" profile`, then read
    that file. Settings you need are echoed by the commands below.
 2. **Get the window.** `python3 "$STANDUP" window` prints `since` and `until` in
-   UTC, `basis` (`last-status`, or `previous-workday` when nothing is saved yet),
+   UTC (for querying sources, not for the status), `times_show`, `times_zone`
+   and `now_local` (to turn a time into the user's zone when one is needed), `basis` (`last-status`, or `previous-workday` when nothing is saved yet),
    and `last`, the previous status file. Read the previous status.
 3. **Gather evidence for the window**, from the sources the profile names, with
    whatever tools this session has:
@@ -202,8 +203,14 @@ for a group of three or more items of the same kind; otherwise keep it flat.
 - **Lead with the ticket** when there is one: the ticket link, its status in
   parentheses, a colon, then the sentence.
 - **Put pull requests in parentheses** after the thing they change.
-- **End with the state:** merged at what time, checks passing or failing, reviewed
-  or not, deployed where. Give times with a zone and counts as "3 of 21".
+- **End with the state:** merged, checks passing or failing, reviewed or not,
+  deployed where. Say "Merged." or "Merged, live in staging.", not when. Give
+  counts as "3 of 21".
+- **Leave clock times out** unless the reader needs the time itself: a deadline,
+  a window, when something broke or will happen. Then write it as a person
+  would ("after 4pm", "this morning", "around 2") in the `times` zone, never as
+  a timestamp, never with seconds, and with no zone suffix when it is the
+  team's own. Dates for how long something has waited stay ("since Tue").
 - **Name who an item waits on**, the way the profile writes people. Mention
   someone with `@` only when the line asks them to do something.
 - **No bare URLs, no "here".** Every link names the thing it opens (next section).
@@ -247,7 +254,7 @@ A complete status with fictional names is in
 
 ```
 *Shipped*
-- [PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Merged 14:20 UTC, live in staging.
+- [PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Merged, live in staging.
 - Reviewed [billing-api#409](https://git.example.com/platform/billing-api/pull/409), [ledger#88](https://git.example.com/platform/ledger/pull/88) and [checkout-web#1310](https://git.example.com/payments/checkout-web/pull/1310).
 *WIP'd*
 - [PAY-1210](https://jira.example.com/browse/PAY-1210) (In Review): nightly reconciliation report ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Checks pass, no review yet.

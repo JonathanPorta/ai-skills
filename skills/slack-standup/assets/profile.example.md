@@ -37,7 +37,7 @@ Write first names. Use `@name` only for someone I am asking to do something.
 ## Wording
 
 - Short plain sentences. No "successfully", no "leveraged".
-- Times in UTC.
+- No clock times unless the time itself matters; then plain words in my local time ("after 4pm").
 - Never write that something is "ready to merge"; say what it is waiting for.
 
 ## Extra sections

@@ -60,6 +60,7 @@ does not pass silently. A key that starts with `_` is ignored; use one for a com
 | `hints` | `true` | After each draft, list what you can say next ("give it a theme", "note for my status: ..."). Set `false` once you know them. |
 | `ticket_pattern` | `"[A-Z][A-Z0-9]+-[0-9]+"` | What a ticket key looks like. Link text of this shape must open that ticket. |
 
+| `times` | `{"show": "when-needed", "zone": "local"}` | Clock times in a status. `show`: `when-needed` (a clock time in a draft is a lint warning) or `always` (no warning). `zone`: `local` (this machine's zone), `UTC`, or an IANA name such as `America/Los_Angeles`; an unknown name is an error. |
 | `emoji` | off | Emoji on headings: `mode`, `chance`, `position`, `pick`, `sections`, `pool`. See [emoji, themes and dice](themes.md). |
 | `themes` | offered | Themes and the die: `offer`, `nudge_after`, `intensity`, `emoji`, `quiet_words`, `bonus_section`, `advantage_section`, `disabled`, `custom`. See [emoji, themes and dice](themes.md). |
 
@@ -99,7 +100,10 @@ from evidence, is never posted without your word, and the profile itself stays p
 
 ## Reporting window
 
-`standup.py window` prints UTC times:
+`standup.py window` prints `since` and `until` in UTC, because they are for
+querying sources. It also prints `times_show`, `times_zone` and `now_local` (the
+current time in the `times` zone, to the minute), so a time that must go in the
+status can be converted:
 
 - `basis=last-status`: `since` is when the latest status was saved.
 - `basis=previous-workday`: nothing is saved yet, so `since` is the start of the

@@ -25,6 +25,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     import fcntl
@@ -59,6 +60,10 @@ DEFAULTS = {
         },
         "pool": [":sparkles:", ":pushpin:", ":memo:"],
     },
+    "times": {
+        "show": "when-needed",
+        "zone": "local",
+    },
     "themes": {
         "offer": "ask",
         "nudge_after": 5,
@@ -83,13 +88,20 @@ DEFAULTS = {
     },
     "setup_done": False,
 }
-NESTED = ("emoji", "themes", "occasions", "achievements")
+NESTED = ("emoji", "times", "themes", "occasions", "achievements")
 NUMBER_EMOJI = (":one:", ":two:", ":three:", ":four:", ":five:")
 INTENSITIES = ("pinch", "seasoned", "full")
 TRANSFORMS = ("pig-latin",)
 SURGE_CHANCE = 0.05
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 EMOJI_MODES = ("off", "always", "sometimes")
+TIMES_SHOW = ("when-needed", "always")
+CLOCK_TIME = re.compile(
+    r"(?<![\w:.-])(?:\d{4}-\d{2}-\d{2}[T ])?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\.\d+)?"
+    r"(?:\s?[APap]\.?[Mm]\.?)?(?![\w:])"
+    r"|(?<![\w:.-])\d{4}-\d{2}-\d{2}T[0-2]\d(?![\w])"
+)
+CODE_SPAN = re.compile(r"`[^`\n]*`")
 EMOJI_TOKEN = r"(?::[a-z0-9_+\-]+:|[^\x00-\x7F]+)"          # a :shortcode: or the emoji character itself
 EMOJI = re.compile(EMOJI_TOKEN)
 HEADING_BEFORE = re.compile(r"(?:(" + EMOJI_TOKEN + r") )?")
@@ -162,6 +174,27 @@ def config_from(loaded: dict, path: Path) -> dict:
         config[key] = value
     given = isinstance(loaded.get("emoji"), dict) and "sections" in loaded["emoji"]
     return validate_config(config, path, emoji_sections_given=given)
+
+
+def resolve_zone(name, path: Path | None = None):
+    """The tzinfo for a 'zone' setting: 'local' is the machine's own zone, else UTC or an IANA name."""
+    where = f"{path}: " if path else ""
+    if not isinstance(name, str) or not name.strip():
+        raise Problem(f"{where}times 'zone' must be local, UTC or an IANA zone name such as America/Los_Angeles")
+    if name == "local":
+        return None
+    if name == "UTC":
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as error:
+        raise Problem(f"{where}times 'zone' '{name}' is not a known zone; use local, UTC or an IANA name such as America/Los_Angeles") from error
+
+
+def validate_times(config: dict, path: Path) -> None:
+    if config["times"]["show"] not in TIMES_SHOW:
+        raise Problem(f"{path}: times 'show' must be one of {', '.join(TIMES_SHOW)}")
+    resolve_zone(config["times"]["zone"], path)
 
 
 def validate_emoji(config: dict, path: Path, sections_given: bool) -> None:
@@ -382,6 +415,7 @@ def validate_config(config: dict, path: Path, emoji_sections_given: bool = False
     if not isinstance(config["hints"], bool):
         raise Problem(f"{path}: 'hints' must be true or false")
     validate_emoji(config, path, emoji_sections_given)
+    validate_times(config, path)
     validate_themes(config, path)
     validate_occasions(config, path)
     if not isinstance(config["achievements"]["enabled"], bool):
@@ -1399,6 +1433,11 @@ def lint(text: str, config: dict) -> tuple[list[tuple[int, str]], list[tuple[int
         for phrase in config["banned_phrases"]:
             if phrase.lower() in reader_sees.lower():
                 errors.append((number, f"banned phrase '{phrase}'"))
+        if config["times"]["show"] == "when-needed":
+            clock = CLOCK_TIME.search(CODE_SPAN.sub(" ", reader_sees))
+            if clock:
+                warnings.append((number, f"clock time '{clock.group(0).strip()}'; a time belongs in the status only when the reader needs it "
+                                         f"(a deadline, a window, when something broke), written plainly in {zone_label(config)} such as 'after 4pm'"))
         if len(reader_sees) > config["max_line_length"]:
             warnings.append((number, f"line reads as {len(reader_sees)} characters (limit {config['max_line_length']}); split or trim it"))
     if not any(label in order for label in seen):
@@ -1430,6 +1469,15 @@ def read_draft(path: Path) -> str:
 
 
 # ---------------------------------------------------------------- history and window
+
+def zone_label(config: dict) -> str:
+    zone = config["times"]["zone"]
+    return "your local time" if zone == "local" else zone
+
+
+def now_in_zone(now: datetime, config: dict) -> datetime:
+    return now.astimezone(resolve_zone(config["times"]["zone"]))
+
 
 def now_utc(args: argparse.Namespace) -> datetime:
     raw = getattr(args, "now", None)
@@ -1501,6 +1549,11 @@ def command_window(args: argparse.Namespace, home: Path, config: dict) -> int:
         last = ""
     print(f"since={since}")
     print(f"until={stamp(now)}")
+    local = now_in_zone(now, config)
+    zone = config["times"]["zone"]
+    print(f"times_show={config['times']['show']}")
+    print(f"times_zone={local.tzname() if zone == 'local' else zone}")
+    print(f"now_local={local.strftime('%Y-%m-%dT%H:%M')}")
     print(f"basis={basis}")
     print(f"workdays_covered={workdays_between(since_day, now.date(), config['workdays'])}")
     print(f"last={last}")
