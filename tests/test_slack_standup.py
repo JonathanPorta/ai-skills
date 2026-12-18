@@ -33,7 +33,7 @@ PULL = "https://git.example.com/platform/billing-api/pull/412"
 TICKET = "https://jira.example.com/browse/PAY-1203"
 PAGE = "https://wiki.example.com/display/PAY/Refund+runbook"
 GOOD = f"""*Shipped*
-- [PAY-1203]({TICKET}) (Done): refunds retry once ([billing-api#412]({PULL})). Merged 14:20 UTC.
+- [PAY-1203]({TICKET}) (Done): refunds retry once ([billing-api#412]({PULL})). Merged, live on 14 hosts.
 *WIP'd*
 - Notes for the retry design are in [Refund runbook]({PAGE}).
 *Blocked*
@@ -399,6 +399,62 @@ class StandupTests(unittest.TestCase):
         self.assertIn(str(Path(path).resolve()), result.stderr)
         self.rejected("copy-command", str(self.tmp / "missing.md"), pattern=r"is not a file", status=2)
 
+    # ------------------------------------------------------------ times
+
+    def times_lint(self, line, **settings):
+        if settings:
+            self.configure(times=settings)
+        return self.run_cli("lint", self.draft(f"*Shipped*\n- {line}\n")).stdout
+
+    def test_default_config_carries_times(self):
+        shipped = json.loads((SKILL / "assets" / "config.example.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: v for k, v in shipped["times"].items() if k[0] != "_"}, {"show": "when-needed", "zone": "local"})
+        out = dict(line.split("=", 1) for line in self.success("window").stdout.splitlines())      # no config.json: the defaults
+        self.assertEqual(out["times_show"], "when-needed")
+
+    def test_window_prints_the_zone_facts_and_keeps_utc_bounds(self):
+        out = dict(line.split("=", 1) for line in self.success("window", "--now", "2026-01-05T23:30:45Z").stdout.splitlines())
+        self.assertEqual(out["until"], "2026-01-05T23:30:45Z")
+        self.assertEqual(out["times_show"], "when-needed")
+        self.assertTrue(out["times_zone"])
+        self.assertRegex(out["now_local"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d$")
+        self.configure(times={"zone": "America/Los_Angeles", "show": "always"})
+        out = dict(line.split("=", 1) for line in self.success("window", "--now", "2026-01-05T23:30:45Z").stdout.splitlines())
+        self.assertEqual((out["times_show"], out["times_zone"], out["now_local"]), ("always", "America/Los_Angeles", "2026-01-05T15:30"))
+        self.configure(times={"zone": "UTC"})
+        out = dict(line.split("=", 1) for line in self.success("window", "--now", "2026-01-05T23:30:45Z").stdout.splitlines())
+        self.assertEqual((out["times_zone"], out["now_local"]), ("UTC", "2026-01-05T23:30"))
+
+    def test_lint_warns_on_clock_times_by_default(self):
+        for line in ("Merged 14:20 UTC.", "Merged at 2:20 PM.", "Merged 2026-01-05T15:00:00Z.", "Out until 09:30."):
+            out = self.times_lint(line)
+            self.assertRegex(out, r"warning: clock time .* line 2; a time belongs in the status only when the reader needs it", line)
+            self.assertIn("0 error(s), 1 warning(s)", out, line)
+
+    def test_lint_does_not_warn_when_times_are_always_shown(self):
+        self.assertIn("0 error(s), 0 warning(s)", self.times_lint("Merged 14:20 UTC.", show="always"))
+
+    def test_lint_leaves_other_numbers_alone(self):
+        for line in (
+            "Merged after the freeze lifts at 4pm, or this morning.",
+            "Done: 3 of 21 hosts, out Tue 12-08, back 12-11.",
+            "[PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): bumped to v1.20.3 ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)).",
+            "See [the runbook](https://wiki.example.com/at/14:20/page) for more.",
+            "The cron `*/5 14:20` is unchanged.",
+        ):
+            self.assertIn("0 error(s), 0 warning(s)", self.times_lint(line), line)
+
+    def test_unknown_zone_or_show_is_rejected(self):
+        self.configure(times={"zone": "Mars/Olympus"})
+        self.rejected("lint", self.draft(GOOD), pattern=r"times 'zone' 'Mars/Olympus' is not a known zone", status=2)
+        self.configure(times={"show": "sometimes"})
+        self.rejected("lint", self.draft(GOOD), pattern=r"times 'show' must be one of", status=2)
+        self.configure()
+        fragment = self.draft('{"times": {"zone": "Nowhere/Land"}}', "fragment.json")
+        self.rejected("configure", "--merge", fragment, pattern=r"not a known zone", status=2)
+        self.assertFalse((self.home / "config.json").exists() and "Nowhere" in (self.home / "config.json").read_text())
+        self.success("configure", "--merge", self.draft('{"times": {"zone": "Europe/Berlin"}}', "ok.json"))
+
     # ------------------------------------------------------------ emoji
 
     def headings(self, *args):
@@ -734,10 +790,10 @@ class StandupTests(unittest.TestCase):
         self.rejected("lint", plain, "--theme", "noir", pattern=r"error", status=1)            # and the theme rejects plain headings
         cases = (
             (f"([billing-api#412]({PULL}))", "", r"lost the link billing-api#412"),
-            ("14:20 UTC", "this afternoon", r"lost the number 14"),
+            ("14 hosts", "some hosts", r"lost the number 14"),
             ("Tue 01-06", "Tuesday", r"lost the number 01"),
             ("- Out Friday 01-09.", f"- Out Friday 01-09. See [ledger#77](https://git.example.com/platform/ledger/issues/77).", r"has a link the plain one does not"),
-            ("Merged 14:20 UTC.", "Merged 14:20 UTC after 999 tries.", r"has a number the plain one does not, under Shipped: 999"),
+            ("Merged, live on 14 hosts.", "Merged, live on 14 hosts after 999 tries.", r"has a number the plain one does not, under Shipped: 999"),
             ("- Out Friday 01-09.", "- Out Friday 01-09, by way of `imaginary_api`.", r"has code the plain one does not, under Heads Up: `imaginary_api`"),
             ("- Case notes end here.", "- Case notes end here.\n- And another thing.", r"has 2 more lines than the plain one"),
         )
@@ -1086,7 +1142,7 @@ class StandupTests(unittest.TestCase):
             themed_text = themed_text.replace(f"*{label}*", line)
         themed = self.draft(themed_text, "themed.md")
         self.rejected("save", plain, "--themed", themed, pattern=r"needs --themed FILE with --theme ID or --occasion ID", status=2)
-        broken = self.draft(themed_text.replace("14:20", "two"), "broken.md")
+        broken = self.draft(themed_text.replace("14 hosts", "two hosts"), "broken.md")
         self.rejected("save", plain, "--themed", broken, "--theme", "telegram", pattern=r"lost the number 14", status=1)
         self.assertFalse((self.home / "history").exists())
         self.success("save", plain, "--themed", themed, "--theme", "telegram", "--roll", "16", "--now", "2026-01-05T22:00:00Z")

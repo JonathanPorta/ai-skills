@@ -13,6 +13,11 @@
   "banned_phrases": [],
   "hints": true,
   "ticket_pattern": "[A-Z][A-Z0-9]+-[0-9]+",
+  "times": {
+    "_about": "show: when-needed (a clock time in a draft is a lint warning) or always. zone: local (this machine), UTC, or an IANA name such as America/Los_Angeles.",
+    "show": "when-needed",
+    "zone": "local"
+  },
   "emoji": {
     "_about": "mode: off, always, or sometimes (then 'chance' percent of statuses get them). One emoji per heading, drawn from that section's list, else the pool.",
     "mode": "off",

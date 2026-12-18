@@ -8,9 +8,9 @@ All names are fictional.
 | Instead of | Write |
 |---|---|
 | `Worked on the refund retry PR https://git.example.com/platform/billing-api/pull/412` | `[PAY-1203](https://jira.example.com/browse/PAY-1203) (In Review): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Checks pass, no review yet.` |
-| `Successfully merged the reconciliation changes!` | `Nightly reconciliation report ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Merged 14:20 UTC.` |
-| `feat(ledger): add ReconcileJob w/ cron (#91)` | `The ledger now reconciles against the gateway every night ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Merged 14:20 UTC.` |
-| `PR is approved and ready to merge` | `Reviewed by Grace, merging after the 16:00 UTC freeze lifts.` |
+| `Successfully merged the reconciliation changes!` | `Nightly reconciliation report ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Merged.` |
+| `feat(ledger): add ReconcileJob w/ cron (#91)` | `The ledger now reconciles against the gateway every night ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Merged, live in staging.` |
+| `PR is approved and ready to merge` | `Reviewed by Grace, merging after the freeze lifts at 4pm.` |
 
 ## Blocked names who and since when
 

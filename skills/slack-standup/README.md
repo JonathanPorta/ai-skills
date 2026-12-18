@@ -6,7 +6,7 @@ should know. Every pull request, ticket and wiki page is a named Markdown link.
 
 ```
 *Shipped*
-- [PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Merged 14:20 UTC, live in staging.
+- [PAY-1203](https://jira.example.com/browse/PAY-1203) (Done): refunds retry once on a gateway timeout ([billing-api#412](https://git.example.com/platform/billing-api/pull/412)). Merged, live in staging.
 *WIP'd*
 - [PAY-1210](https://jira.example.com/browse/PAY-1210) (In Review): nightly reconciliation report ([ledger#91](https://git.example.com/platform/ledger/pull/91)). Checks pass, no review yet.
 *Blocked*
