@@ -525,8 +525,10 @@ EOT
   command -v timeout >/dev/null 2>&1 && tmo="timeout 30"
   while IFS= read -r sha; do
     case "$sha" in ''|*[!0-9a-f]*) return 1;; esac
+    # Pinned to github.com, the host the origin check accepted: GH_HOST must not
+    # let another host vouch for the commit.
     # shellcheck disable=SC2086
-    $tmo gh api "repos/$slug/commits/$sha" --silent >/dev/null 2>&1 || return 1
+    $tmo gh api --hostname github.com "repos/$slug/commits/$sha" --silent >/dev/null 2>&1 || return 1
   done <<EOT
 $tips
 EOT

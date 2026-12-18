@@ -1575,7 +1575,7 @@ class TestGitHubHeldCommits(ScratchFixture):
                 return ln.split("  ")[-1].strip()
         return ""
 
-    PRESENT = 'case "$2" in repos/acme/widgets/commits/*) exit 0;; esac; exit 1\n'
+    PRESENT = 'case "$4" in repos/acme/widgets/commits/*) exit 0;; esac; exit 1\n'
 
     def test_commit_github_holds_falls_through_to_the_next_rule(self):
         self._repo()
@@ -1622,7 +1622,7 @@ class TestGitHubHeldCommits(ScratchFixture):
                               capture_output=True, text=True).stdout.strip()
 
     def _only(self, sha: str) -> str:
-        return f'case "$2" in repos/acme/widgets/commits/{sha}) exit 0;; esac; exit 1\n'
+        return f'case "$4" in repos/acme/widgets/commits/{sha}) exit 0;; esac; exit 1\n'
 
     def test_only_the_confirmed_tip_falls_through(self):
         repo = self._repo()
@@ -1638,6 +1638,22 @@ class TestGitHubHeldCommits(ScratchFixture):
         backdate(self.root)
         self.assertEqual(self._reason(**self._gh(self._only(tip))), "unpushed commits")
         self.assertEqual(self._out(repo, "cat-file", "-t", before), "commit")
+
+    # Succeeds only when asked of github.com explicitly, whatever GH_HOST says.
+    PINNED = ('[ "$2" = --hostname ] && [ "$3" = github.com ] && '
+              'case "$4" in repos/acme/widgets/commits/*) exit 0;; esac; exit 1\n')
+    # Affirms anything unless asked of github.com: another host vouching.
+    OTHER_HOST = '[ "$3" = github.com ] && exit 1; exit 0\n'
+
+    def test_lookup_is_pinned_to_github_com_despite_gh_host(self):
+        self._repo()
+        self.assertEqual(self._reason(GH_HOST="ghe.example.invalid", **self._gh(self.PINNED)),
+                         "no ownership record")
+
+    def test_another_host_affirming_is_unpushed(self):
+        self._repo()
+        self.assertEqual(self._reason(GH_HOST="ghe.example.invalid", **self._gh(self.OTHER_HOST)),
+                         "unpushed commits")
 
     def test_apply_rechecks_with_the_same_rule(self):
         self._repo()
