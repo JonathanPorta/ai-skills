@@ -280,7 +280,28 @@ if [ -s "$DEPS_ERR" ]; then
   printf 'WARNING: dependency scan incomplete; every entry will be kept and --apply refused:\n' >&2
   head -5 "$DEPS_ERR" >&2
 fi
-DEPS_DIGEST="$(scratch_sha256 "$LENDERS")"
+
+# Per-candidate dependency evidence. The whole index also changes whenever any
+# session anywhere under the scanned parent adds a worktree, which says nothing
+# about the entries approved here, so the manifest binds only what concerns each
+# candidate: every index line that names it (as lender or dependent, inside it
+# or at it) plus the gitdir pointers of the linked worktrees it hosts.
+cand_evidence() {  # <hexname> : prints a sha256 of the evidence for that entry
+  local name path real gd ev="$WORK/evidence.$$"
+  scratch_hex_decode_exact "$1"; name="$SCRATCH_DECODED"
+  path="$ROOT_REAL/$name"
+  real="$(scratch_canonical "$path" 2>/dev/null)" || real="$path"
+  {
+    REAL="$real" awk -F '\t' 'BEGIN{r=ENVIRON["REAL"]}
+      { l=$1; d=$2
+        if (l==r || index(l, r "/")==1 || d==r || index(d, r "/")==1) print "index\t" $0 }' "$LENDERS"
+    for gd in "$path"/.git/worktrees/*/gitdir; do
+      [ -f "$gd" ] || continue
+      printf 'host\t%s\n' "$(cat "$gd" 2>/dev/null)"
+    done
+  } | LC_ALL=C sort -u >"$ev"
+  scratch_sha256 "$ev"
+}
 
 # Ownership index, built once per run from AI_SCRATCH_OWNERS (see
 # scratch_owner_record_parse in lib-scratch.sh for the record format). One
@@ -337,8 +358,12 @@ if [ "$APPLY" != 1 ]; then
     printf 'root\t%s\n' "$(scratch_hex_encode "$ROOT_REAL")"
     printf 'rootid\t%s\n' "$ROOT_ID"
     printf 'idle\t%s\n' "$OLDER_THAN"
-    printf 'deps\t%s\n' "$DEPS_DIGEST"
+    printf 'depscope\tcandidate\n'
     sort "$WORK/candidates" | sed 's/^/candidate\t/'
+    while IFS="$(printf '\t')" read -r hexname _; do
+      [ -n "$hexname" ] || continue
+      printf 'cdeps\t%s\t%s\n' "$hexname" "$(cand_evidence "$hexname")"
+    done <"$WORK/candidates" | sort
   } >"$OUT_MANIFEST"
   printf 'sum\t%s\n' "$(scratch_sha256 "$OUT_MANIFEST")" >>"$OUT_MANIFEST"
   printf '\nDry run — nothing was deleted.\n'
@@ -368,9 +393,10 @@ find "$WORK" -maxdepth 0 -newercm "$WORK" >/dev/null 2>&1 \
 
 [ "$SCAN_FAILED" = 0 ] || scratch_die "dependency scan failed; refusing to apply (see warnings above)"
 [ "$OWNERS_FAILED" = 0 ] || scratch_die "ownership records unreadable or malformed; refusing to apply (see warnings above)"
-m_deps="$(sed -n 's/^deps\t//p' "$MANIFEST" | tail -1)"
-[ -n "$m_deps" ] || scratch_die "manifest carries no dependency digest; re-run the dry run with this version"
-[ "$m_deps" = "$DEPS_DIGEST" ] || scratch_die "dependency evidence changed since the dry run (a repository started or stopped lending objects, or a worktree was added); re-run the dry run and review again"
+# Only manifests that record per-candidate dependency evidence are understood;
+# an older one (whole-index digest) is refused rather than misread.
+grep -q '^depscope	candidate$' "$MANIFEST" \
+  || scratch_die "manifest predates per-candidate dependency evidence (or carries none); re-run the dry run with this version"
 m_rootid="$(sed -n 's/^rootid\t//p' "$MANIFEST" | tail -1)"
 # dev:inode only: the root's ctime moves whenever anything is created or removed
 # inside it, which is exactly what a sweep does.
@@ -378,6 +404,23 @@ m_rootid="$(sed -n 's/^rootid\t//p' "$MANIFEST" | tail -1)"
 
 # Set drift: the approved candidates must equal what classification finds now.
 sed -n 's/^candidate\t//p' "$MANIFEST" | sort >"$WORK/approved"
+# Dependency evidence, candidate by candidate, against the index rebuilt just
+# now. Anything else that changed in the index is not this apply's concern.
+sed -n 's/^cdeps\t//p' "$MANIFEST" | sort >"$WORK/cdeps"
+awk -F'\t' '$1 !~ /^[0-9a-f]+$/ || $2 !~ /^[0-9a-f]{64}$/ || NF != 2 {b++} END{exit b+0}' "$WORK/cdeps" \
+  || scratch_die "manifest contains malformed dependency evidence records"
+cut -f1 "$WORK/approved" | sort >"$WORK/approved.names"
+cut -f1 "$WORK/cdeps" | sort >"$WORK/cdeps.names"
+diff -q "$WORK/approved.names" "$WORK/cdeps.names" >/dev/null 2>&1 \
+  || scratch_die "manifest dependency evidence does not match its candidates; re-run the dry run"
+while IFS="$(printf '\t')" read -r hexname m_ev; do
+  [ -n "$hexname" ] || continue
+  if [ "$(cand_evidence "$hexname")" != "$m_ev" ]; then
+    scratch_hex_decode_exact "$hexname"
+    scratch_die "dependency evidence changed since the dry run for candidate '$(scratch_display_name "$SCRATCH_DECODED")' (it started or stopped lending objects, or a worktree was added to it); re-run the dry run and review again"
+  fi
+done <"$WORK/cdeps"
+
 sort "$WORK/candidates" >"$WORK/current"
 if ! diff -q "$WORK/approved" "$WORK/current" >/dev/null 2>&1; then
   printf '\nABORT — the reclaimable set changed since the dry run.\n' >&2
