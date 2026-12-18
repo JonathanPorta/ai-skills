@@ -159,8 +159,9 @@ exclusion is not.
   within the entry) does not pin it. If the scan fails, or any directory or alternates file in those
   locations cannot be read, every entry is kept and `--apply` refuses: with a shared parent such as
   `/private/tmp`, one unreadable directory is enough, by design. The dry-run manifest
-  records a digest of the index; `--apply` rebuilds it and refuses when it differs, so a borrower created
-  between review and apply blocks the apply. Do not create new clones that borrow from a disposable
+  records a digest of the index evidence concerning each candidate; `--apply` rebuilds the index and refuses
+  the whole set, naming the entry, when any candidate's evidence differs (it became a lender, or gained a
+  worktree), while changes elsewhere in the index do not block it. A manifest from an older version is refused. Do not create new clones that borrow from a disposable
   repository (`git clone --shared`, `--reference` without `--dissociate`): a borrower is only as durable as
   its lender, and a borrower of a blob-less partial clone cannot even pass `fsck`.
 - **Ownership records are the final gate.** `AI_SCRATCH_OWNERS` (default `~/devel/worktrees/.owners`)

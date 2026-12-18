@@ -1168,33 +1168,75 @@ class TestDependencyCoverage(ScratchFixture):
         self.assertIn("dependency scan failed", result.stderr)
         self.assertTrue((self.root / "plain").exists())
 
-    def test_new_borrower_between_dry_run_and_apply_aborts(self):
-        lender = self.pushed(self.root, "lender")
-        (self.root / "plain").mkdir()
+    def _plain_manifest(self, *names: str) -> str:
+        for n in names:
+            (self.root / n).mkdir(exist_ok=True)
         backdate(self.root)
-        self.release("plain")
-        manifest = re.search(r"--manifest (\S+)", self.sweep_env().stdout).group(1)
+        self.release(*names)
+        return self.manifest_from_dry_run()
+
+    def test_dependency_change_elsewhere_does_not_block_apply(self):
+        # A borrower of a repository that is not a candidate appears after the dry run.
+        lender = self.pushed(self.root, "lender")
+        manifest = self._plain_manifest("plain")
         self.shared(lender, self.tmp / "late-borrower")
         self.write_config(f"AI_SCRATCH_LENDER_SCAN = {self.tmp / 'late-borrower'}\n")
+        # ...and an unrelated worktree appears under the scanned parent.
+        git(lender, "worktree", "add", "-q", "--detach", str(self.root.parent / "unrelated-wt"))
+        result = self.sweep_env("--apply", "--manifest", manifest)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / "plain").exists())
+        self.assertTrue(lender.exists())
+
+    def test_candidate_that_becomes_a_lender_aborts_the_apply(self):
+        (self.root / "plain").mkdir()
+        repo = self.pushed(self.root, "lent")
+        backdate(self.root)
+        self.release("lent", "plain")
+        manifest = self.manifest_from_dry_run()
+        self.shared(repo, self.root.parent / "late-borrower")
         result = self.sweep_env("--apply", "--manifest", manifest)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("dependency evidence changed", result.stderr)
+        self.assertIn("lent", result.stderr)
+        self.assertTrue(repo.exists())
         self.assertTrue((self.root / "plain").exists())
-        self.assertTrue(lender.exists())
 
-    def test_manifest_without_a_dependency_digest_is_refused(self):
-        (self.root / "plain").mkdir()
+    def test_candidate_that_gains_a_linked_worktree_is_kept(self):
+        repo = self.pushed(self.root, "primary")
         backdate(self.root)
-        self.release("plain")
-        manifest = re.search(r"--manifest (\S+)", self.sweep_env().stdout).group(1)
-        body = [l for l in Path(manifest).read_text().splitlines() if not l.startswith("deps\t") and not l.startswith("sum\t")]
-        tmp = Path(manifest + ".stripped")
+        self.release("primary")
+        manifest = self.manifest_from_dry_run()
+        wt = self.tmp / "wt-home" / "wt"
+        wt.parent.mkdir()
+        git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        result = self.sweep_env("--apply", "--manifest", manifest)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dependency evidence changed", result.stderr)
+        self.assertTrue(repo.exists())
+        self.assertTrue(wt.exists())
+
+    def test_old_format_manifest_is_refused_cleanly(self):
+        manifest = self._plain_manifest("plain")
+        body = [l for l in Path(manifest).read_text().splitlines()
+                if not l.startswith(("depscope\t", "cdeps\t", "sum\t"))]
+        body.insert(4, "deps\t" + "0" * 64)
+        tmp = Path(manifest + ".old")
         tmp.write_text("\n".join(body) + "\n")
         digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
         tmp.write_text("\n".join(body) + f"\nsum\t{digest}\n")
         result = self.sweep_env("--apply", "--manifest", str(tmp))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no dependency digest", result.stderr)
+        self.assertIn("predates per-candidate dependency evidence", result.stderr)
+        self.assertTrue((self.root / "plain").exists())
+
+    def test_tampered_candidate_evidence_is_refused(self):
+        manifest = self._plain_manifest("plain")
+        text = Path(manifest).read_text().replace("cdeps\t", "cdeps\tzz", 1)
+        Path(manifest).write_text(text)
+        result = self.sweep_env("--apply", "--manifest", manifest)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum mismatch", result.stderr)
         self.assertTrue((self.root / "plain").exists())
 
     def test_unreleased_owner_record_keeps_the_entry(self):
