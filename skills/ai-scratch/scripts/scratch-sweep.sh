@@ -180,7 +180,9 @@ classify() {  # <abs-path> <base-name>
     out="$(git -C "$repo" rev-list --count --all HEAD --not --remotes 2>/dev/null)"; rc=$?
     [ "$rc" -eq 0 ] || { rm -f "$markers"; printf 'git rev-list failed (fail closed)'; return 0; }
     case "$out" in ''|*[!0-9]*) rm -f "$markers"; printf 'git rev-list unreadable (fail closed)'; return 0;; esac
-    [ "$out" -gt 0 ] && { rm -f "$markers"; printf 'unpushed commits'; return 0; }
+    if [ "$out" -gt 0 ] && ! scratch_github_holds_commits "$repo"; then
+      rm -f "$markers"; printf 'unpushed commits'; return 0
+    fi
   done <"$markers"
   rm -f "$markers"
 
