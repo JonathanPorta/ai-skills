@@ -1616,6 +1616,29 @@ class TestGitHubHeldCommits(ScratchFixture):
             self._reason(AI_SCRATCH_GITHUB_CHECK="0", **self._gh(self.PRESENT)),
             "unpushed commits")
 
+    @staticmethod
+    def _out(repo: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def _only(self, sha: str) -> str:
+        return f'case "$2" in repos/acme/widgets/commits/{sha}) exit 0;; esac; exit 1\n'
+
+    def test_only_the_confirmed_tip_falls_through(self):
+        repo = self._repo()
+        tip = self._out(repo, "rev-parse", "HEAD")
+        self.assertEqual(self._reason(**self._gh(self._only(tip))), "no ownership record")
+
+    def test_reflog_only_commit_after_amend_is_unpushed(self):
+        repo = self._repo()
+        before = self._out(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-q", "--amend", "-m", "amended")
+        tip = self._out(repo, "rev-parse", "HEAD")
+        self.assertNotEqual(before, tip)
+        backdate(self.root)
+        self.assertEqual(self._reason(**self._gh(self._only(tip))), "unpushed commits")
+        self.assertEqual(self._out(repo, "cat-file", "-t", before), "commit")
+
     def test_apply_rechecks_with_the_same_rule(self):
         self._repo()
         self.release("squashed")

@@ -489,7 +489,7 @@ scratch_owner_record_get() {  # <file> <key>
 # Typical case: a squash-merged PR branch whose remote branch was deleted. The
 # commits are on no remote-tracking ref but GitHub still holds them via the PR.
 # Only HEAD and local branch tips are asked about (a held commit implies its
-# ancestors are held). Any other local-only ref (stash, keep refs, tags) is not
+# ancestors are held); reflog commits outside those ancestries are refused. Any other local-only ref (stash, keep refs, tags) is not
 # proved here: if it carries commits absent from the remotes, return 1.
 scratch_github_holds_commits() {  # <repo>
   local repo="$1" url slug ref sha tips
@@ -530,5 +530,12 @@ EOT
   done <<EOT
 $tips
 EOT
+  # Reflog-only history (the commit before an amend or reset) is not an
+  # ancestor of any confirmed tip and GitHub may never have seen it. Every
+  # reflog commit must be reachable from a confirmed tip or a remote ref.
+  # shellcheck disable=SC2086
+  n="$(git -C "$repo" rev-list --count --reflog --not --remotes $tips 2>/dev/null)" || return 1
+  case "$n" in ''|*[!0-9]*) return 1;; esac
+  [ "$n" -eq 0 ] || return 1
   return 0
 }

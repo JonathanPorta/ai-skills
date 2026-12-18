@@ -106,7 +106,8 @@ scripts/scratch-sweep.sh --apply --manifest FILE   # delete exactly what was app
      that GitHub already holds count as pushed (a squash-merged branch whose
      remote branch was deleted): only when `origin` is on github.com, `gh`
      confirms HEAD and every local branch tip, and no stash, keep ref or tag
-     carries other local-only commits. Anything unconfirmed keeps the entry;
+     carries other local-only commits, and every reflog commit
+     (such as the one an amend replaced) descends into a confirmed tip. Anything unconfirmed keeps the entry;
      `AI_SCRATCH_GITHUB_CHECK=0` turns the lookup off;
    - git could be interrogated at all. A repository that cannot be read is kept,
      not assumed safe;
