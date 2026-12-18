@@ -1551,5 +1551,81 @@ class TestOwnershipRecords(ScratchFixture):
         self.assertIn("1 record", out.stdout)
 
 
+class TestGitHubHeldCommits(ScratchFixture):
+    """Commits GitHub already holds count as pushed; everything unproven stays unpushed."""
+
+    def _repo(self, url: str = "https://github.com/acme/widgets.git") -> Path:
+        repo = self.root / "squashed"
+        new_repo(repo)
+        git(repo, "remote", "add", "origin", url)   # no remote refs: every commit is "local-only"
+        backdate(self.root)
+        return repo
+
+    def _gh(self, body: str) -> dict:
+        stub = self.tmp / "bin"
+        stub.mkdir(exist_ok=True)
+        (stub / "gh").write_text("#!/bin/sh\n" + body)
+        (stub / "gh").chmod(0o755)
+        return {"PATH": f"{stub}:{os.environ['PATH']}"}
+
+    def _reason(self, **env) -> str:
+        self.env = {"AI_SCRATCH_CONFIG_DIR": self.cfg, **env}
+        for ln in self.sweep("--verbose").stdout.splitlines():
+            if ln.startswith("  KEEP  ") and ln.split()[1] == "squashed":
+                return ln.split("  ")[-1].strip()
+        return ""
+
+    PRESENT = 'case "$2" in repos/acme/widgets/commits/*) exit 0;; esac; exit 1\n'
+
+    def test_commit_github_holds_falls_through_to_the_next_rule(self):
+        self._repo()
+        self.assertEqual(self._reason(**self._gh(self.PRESENT)), "no ownership record")
+
+    def test_commit_github_lacks_is_unpushed(self):
+        self._repo()
+        self.assertEqual(self._reason(**self._gh("exit 1\n")), "unpushed commits")
+
+    def test_gh_unavailable_is_unpushed(self):
+        self._repo()
+        # A PATH with git but no gh.
+        bin_ = self.tmp / "nogh"
+        bin_.mkdir()
+        for tool in ("git", "sh", "bash", "find", "sed", "awk", "sort", "tr", "od", "dirname",
+                     "df", "mktemp", "rm", "cat", "date", "stat", "touch", "ls", "head", "tail",
+                     "wc", "grep", "cut", "uname", "readlink", "basename", "lsof", "mkdir", "mv",
+                     "cp", "du", "id", "env", "printf", "tee", "xargs", "python3", "perl", "cmp"):
+            found = shutil.which(tool)
+            if found:
+                (bin_ / tool).symlink_to(found)
+        self.assertEqual(self._reason(PATH=str(bin_)), "unpushed commits")
+
+    def test_stash_commit_keeps_the_entry_even_if_github_says_present(self):
+        repo = self._repo()
+        (repo / "f").write_text("stashed\n")
+        git(repo, "stash", "-q")
+        backdate(self.root)
+        self.assertEqual(self._reason(**self._gh(self.PRESENT)), "unpushed commits")
+
+    def test_non_github_origin_is_unpushed(self):
+        self._repo("https://example.com/acme/widgets.git")
+        self.assertEqual(self._reason(**self._gh(self.PRESENT)), "unpushed commits")
+
+    def test_opt_out_env_disables_the_lookup(self):
+        self._repo()
+        self.assertEqual(
+            self._reason(AI_SCRATCH_GITHUB_CHECK="0", **self._gh(self.PRESENT)),
+            "unpushed commits")
+
+    def test_apply_rechecks_with_the_same_rule(self):
+        self._repo()
+        self.release("squashed")
+        self.env = {"AI_SCRATCH_CONFIG_DIR": self.cfg, **self._gh(self.PRESENT)}
+        manifest = self.manifest_from_dry_run()
+        # GitHub stops holding it between review and apply: the entry must survive.
+        self.env.update(self._gh("exit 1\n"))
+        self.sweep("--apply", "--manifest", manifest)
+        self.assertTrue((self.root / "squashed" / ".git").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

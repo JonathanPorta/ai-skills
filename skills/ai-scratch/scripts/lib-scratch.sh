@@ -482,3 +482,53 @@ scratch_owner_record_dump() {  # <file>
 scratch_owner_record_get() {  # <file> <key>
   scratch_owner_record_dump "$1" | LC_ALL=C awk -F '\t' -v k="$2" '$1 == k && $2 == "string" { print $3; exit }'
 }
+
+# Does GitHub already hold every local commit of this repository? Exit 0 only
+# when that is confirmed; every doubt (opt-out, non-GitHub origin, no gh, any
+# error, any ref we cannot prove) exits 1, which keeps the entry as "unpushed".
+# Typical case: a squash-merged PR branch whose remote branch was deleted. The
+# commits are on no remote-tracking ref but GitHub still holds them via the PR.
+# Only HEAD and local branch tips are asked about (a held commit implies its
+# ancestors are held). Any other local-only ref (stash, keep refs, tags) is not
+# proved here: if it carries commits absent from the remotes, return 1.
+scratch_github_holds_commits() {  # <repo>
+  local repo="$1" url slug ref sha tips
+  [ "${AI_SCRATCH_GITHUB_CHECK:-1}" != "0" ] || return 1
+  command -v gh >/dev/null 2>&1 || return 1
+  url="$(git -C "$repo" config --get remote.origin.url 2>/dev/null)" || return 1
+  case "$url" in
+    https://github.com/*) slug="${url#https://github.com/}";;
+    ssh://git@github.com/*) slug="${url#ssh://git@github.com/}";;
+    git@github.com:*) slug="${url#git@github.com:}";;
+    *) return 1;;
+  esac
+  slug="${slug%/}"; slug="${slug%.git}"
+  case "$slug" in */*/*|*/|/*|'') return 1;; esac
+  case "$slug" in *[!A-Za-z0-9._/-]*) return 1;; esac
+
+  # Other local-only refs must already be on a remote; we do not prove them.
+  local others n
+  others="$(git -C "$repo" for-each-ref --format='%(refname)' 2>/dev/null)" || return 1
+  while IFS= read -r ref; do
+    case "$ref" in ''|refs/heads/*|refs/remotes/*) continue;; esac
+    n="$(git -C "$repo" rev-list --count "$ref" --not --remotes 2>/dev/null)" || return 1
+    case "$n" in ''|*[!0-9]*) return 1;; esac
+    [ "$n" -eq 0 ] || return 1
+  done <<EOT
+$others
+EOT
+
+  tips="$( { git -C "$repo" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null
+             git -C "$repo" for-each-ref --format='%(objectname)' refs/heads 2>/dev/null; } | sort -u)"
+  [ -n "$tips" ] || return 1
+  local tmo=""
+  command -v timeout >/dev/null 2>&1 && tmo="timeout 30"
+  while IFS= read -r sha; do
+    case "$sha" in ''|*[!0-9a-f]*) return 1;; esac
+    # shellcheck disable=SC2086
+    $tmo gh api "repos/$slug/commits/$sha" --silent >/dev/null 2>&1 || return 1
+  done <<EOT
+$tips
+EOT
+  return 0
+}

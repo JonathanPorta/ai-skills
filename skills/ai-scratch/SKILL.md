@@ -102,7 +102,12 @@ scripts/scratch-sweep.sh --apply --manifest FILE   # delete exactly what was app
      caught by the unpushed check below rather than by its timestamp;
    - no repository inside it — including linked worktrees, whose `.git` is a
      file, and repositories nested below the top — has uncommitted changes or
-     commits absent from every remote, including on a detached HEAD;
+     commits absent from every remote, including on a detached HEAD. Commits
+     that GitHub already holds count as pushed (a squash-merged branch whose
+     remote branch was deleted): only when `origin` is on github.com, `gh`
+     confirms HEAD and every local branch tip, and no stash, keep ref or tag
+     carries other local-only commits. Anything unconfirmed keeps the entry;
+     `AI_SCRATCH_GITHUB_CHECK=0` turns the lookup off;
    - git could be interrogated at all. A repository that cannot be read is kept,
      not assumed safe;
    - no process still holds it open. At the moment of deletion the entry has
