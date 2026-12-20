@@ -744,6 +744,22 @@ class InPlaceTests(WorkflowFixture):
         self.assertFalse(self.owners.exists(), "no ownership record")
         self.assertFalse(self.wt_root.exists())
 
+    def test_begin_in_place_refuses_a_linked_worktree_without_reporting_a_path(self):
+        self.in_place()
+        linked = self.tmp / "linked"
+        git(self.notes, "worktree", "add", "-q", "-b", "docs/linked", str(linked))
+        before = self.snapshot()
+        result = self.run_script(BEGIN, "--notes", str(linked), "--project", "Example")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("live checkout", result.stderr)
+        for key in ("TRACKER_WORKTREE", "TRACKER_DIR", "TRACKER_PUBLICATION"):
+            self.assertNotIn(key, result.stdout)
+        self.assertEqual(self.snapshot(), before)
+        # The primary checkout of the same repository is still accepted.
+        result = self.run_script(BEGIN, "--notes", str(self.notes), "--project", "Example")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("TRACKER_WORKTREE=" + str(self.notes), result.stdout.splitlines())
+
     def test_begin_in_place_still_validates_the_project(self):
         self.in_place()
         result = self.run_script(BEGIN, "--project", "../Escape")

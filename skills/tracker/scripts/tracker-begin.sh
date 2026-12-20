@@ -41,6 +41,12 @@ settings=(--repo "$notes" --project "$project")
 settings_shell="$(python3 "$skill_dir/scripts/workflow_config.py" "${settings[@]}")" || exit 2
 eval "$settings_shell"
 if [ "$tracker_publication" = "in-place" ]; then
+  # A linked worktree has a .git file. Editing there would miss the live checkout,
+  # and tracker-finish.sh refuses it, so refuse before reporting any path.
+  if [ -f "$notes/.git" ]; then
+    printf 'refusing: %s is a linked worktree; in-place publication edits the live checkout of the notes repository\n' "$notes" >&2
+    exit 2
+  fi
   live="$(cd "$notes" && pwd -P)"
   printf 'TRACKER_PUBLICATION=in-place\n'
   printf 'TRACKER_WORKTREE=%s\n' "$live"

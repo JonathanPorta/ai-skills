@@ -33,7 +33,7 @@ before asking a narrowly scoped question.
    `"publication": "in-place"`), edit the live checkout: write the state and the
    rendered views together (an auto-commit can happen at any moment), leave
    unrelated files alone, and never create a worktree, branch, commit or PR
-   there. `tracker-begin.sh` then makes nothing and prints
+   there. `tracker-begin.sh` then makes nothing, refuses a linked worktree, and prints
    `TRACKER_PUBLICATION=in-place`, `TRACKER_WORKTREE` (the live checkout) and
    `TRACKER_DIR`; skip to step 2. Otherwise, the default, **use an isolated owned
    worktree.** Set `WT_OWNER` to the current session ID.
