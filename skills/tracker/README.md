@@ -33,9 +33,11 @@ validity is only one measure.
   `--check` detects drift from the structured state.
 - `scripts/new_tracker.py`: scaffold a new tracker with explicit placeholders.
 - `scripts/migrate_tracker.py`: preserve evidence when adopting the shared renderer.
-- `scripts/tracker-begin.sh`: create owned task worktrees using `ai-scratch`.
+- `scripts/tracker-begin.sh`: create owned task worktrees using `ai-scratch`;
+  with `"publication": "in-place"` it creates nothing and reports the live checkout.
 - `scripts/tracker-finish.sh`: render, check, rebuild an optional hub and prepare
-  a PR; `--no-push` stops at local commits.
+  a PR; `--no-push` stops at local commits. With `"publication": "in-place"` it
+  renders and checks in the live checkout only.
 - `scripts/workflow_config.py`: validate repository workflow paths and settings.
 - `assets/`: templates, schemas and a generic example.
 - `references/evaluation.md`: five-update evaluation using actual handoff quality.

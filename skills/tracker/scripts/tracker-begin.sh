@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Start an owned tracker task worktree. Paths come from explicit options,
 # environment overrides or the notes repository's .tracker-workflow.json.
-# The live notes checkout and any hub companion checkout are never edited.
+# By default the live notes checkout and any hub companion checkout are never edited.
 # Set WT_OWNER to the session id first (see the ai-scratch wt.sh helper).
+# When the notes repository sets "publication": "in-place", no worktree, branch
+# or ownership record is made: the live checkout is the place to edit.
 set -euo pipefail
 
 skill_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -29,8 +31,6 @@ done
 notes="${notes:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
 [ -n "$notes" ] || { printf 'set TRACKER_NOTES_REPO or pass --notes DIR\n' >&2; exit 2; }
 [ -d "$notes/.git" ] || [ -f "$notes/.git" ] || { printf 'notes checkout not found: %s\n' "$notes" >&2; exit 2; }
-[ -x "$wt" ] || { printf 'wt.sh not found at %s; install the ai-scratch skill or set TRACKER_WT\n' "$wt" >&2; exit 2; }
-[ -n "${WT_OWNER:-}" ] || { printf 'set WT_OWNER to this session id first, so the ownership records tell sessions apart\n' >&2; exit 2; }
 case "$project" in */*|.*|*..*) printf 'project name must be a plain directory name\n' >&2; exit 2 ;; esac
 
 slug="$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
@@ -40,6 +40,16 @@ settings=(--repo "$notes" --project "$project")
 [ -n "$config" ] && settings+=(--config "$config")
 settings_shell="$(python3 "$skill_dir/scripts/workflow_config.py" "${settings[@]}")" || exit 2
 eval "$settings_shell"
+if [ "$tracker_publication" = "in-place" ]; then
+  live="$(cd "$notes" && pwd -P)"
+  printf 'TRACKER_PUBLICATION=in-place\n'
+  printf 'TRACKER_WORKTREE=%s\n' "$live"
+  printf 'TRACKER_DIR=%s\n' "$live/$tracker_projects_dir/$project/Tracker"
+  printf 'Edit in the live checkout; nothing is committed, pushed or opened.\n'
+  exit 0
+fi
+[ -x "$wt" ] || { printf 'wt.sh not found at %s; install the ai-scratch skill or set TRACKER_WT\n' "$wt" >&2; exit 2; }
+[ -n "${WT_OWNER:-}" ] || { printf 'set WT_OWNER to this session id first, so the ownership records tell sessions apart\n' >&2; exit 2; }
 work="${work:-$tracker_companion_checkout}"
 branch="${TRACKER_BRANCH_PREFIX:-$tracker_branch_prefix}/${slug}-tracker-${date_tag}"
 git check-ref-format --branch "$branch" >/dev/null || exit 2
@@ -95,6 +105,7 @@ if [ -f "$hub" ]; then
 fi
 
 tracker_dir="$personal/$tracker_projects_dir/$project/Tracker"
+printf 'TRACKER_PUBLICATION=pull-request\n'
 printf 'TRACKER_BRANCH=%s\n' "$branch"
 printf 'TRACKER_TASK=%s\n' "$task"
 printf 'TRACKER_WORKTREE=%s\n' "$personal"

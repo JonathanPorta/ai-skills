@@ -689,6 +689,128 @@ class OwnershipTests(WorkflowFixture):
         self.assertEqual(git(self.work, "symbolic-ref", "--short", "HEAD"), "main")
 
 
+class InPlaceTests(WorkflowFixture):
+    """Notes repositories that publish in place: the live checkout is edited, nothing else."""
+
+    CONFIG = SKILL / "scripts" / "workflow_config.py"
+
+    def save_config(self, config):
+        (self.notes / ".tracker-workflow.json").write_text(json.dumps(config))
+        git(self.notes, "add", "-A")
+        git(self.notes, "commit", "-qm", "configure tracker")
+        git(self.notes, "push", "-q")
+
+    def in_place(self):
+        self.save_config({"schema_version": 1, "publication": "in-place"})
+
+    def settings(self, config):
+        (self.tmp / "cfg.json").write_text(json.dumps(config))
+        return run(self.CONFIG, "--repo", str(self.notes), "--config", str(self.tmp / "cfg.json"))
+
+    def snapshot(self):
+        return (git(self.notes, "rev-parse", "HEAD"), git(self.notes, "branch", "--list"),
+                git(self.notes, "worktree", "list"))
+
+    def test_config_publication_default_valid_and_invalid(self):
+        result = self.settings({"schema_version": 1})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tracker_publication=pull-request", result.stdout.splitlines())
+        result = self.settings({"schema_version": 1, "publication": "in-place"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tracker_publication=in-place", result.stdout.splitlines())
+        for bad in ("direct", 1, "", None, ["in-place"]):
+            result = self.settings({"schema_version": 1, "publication": bad})
+            self.assertEqual(result.returncode, 2, repr(bad))
+            self.assertIn("publication", result.stderr)
+
+    def test_pull_request_begin_reports_its_publication(self):
+        out = self.begin()
+        self.assertEqual(out["TRACKER_PUBLICATION"], "pull-request")
+
+    def test_begin_in_place_creates_and_requires_nothing(self):
+        self.in_place()
+        before = self.snapshot()
+        self.env.pop("WT_OWNER")
+        result = self.run_script(BEGIN, "--project", "Example", "--date", "2026-11-03",
+                                 env_extra={"TRACKER_WT": str(self.tmp / "nowhere" / "wt.sh")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        self.assertEqual(out["TRACKER_PUBLICATION"], "in-place")
+        self.assertEqual(Path(out["TRACKER_WORKTREE"]), self.notes)
+        self.assertEqual(Path(out["TRACKER_DIR"]), self.notes / self.tracker_rel)
+        self.assertNotIn("TRACKER_BRANCH", out)
+        self.assertIn("live checkout", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.owners.exists(), "no ownership record")
+        self.assertFalse(self.wt_root.exists())
+
+    def test_begin_in_place_still_validates_the_project(self):
+        self.in_place()
+        result = self.run_script(BEGIN, "--project", "../Escape")
+        self.assertEqual(result.returncode, 2)
+
+    def test_finish_in_place_renders_and_leaves_everything_uncommitted(self):
+        self.in_place()
+        tracker_dir = self.notes / self.tracker_rel
+        self.change_state(tracker_dir)
+        (self.notes / "unrelated.md").write_text("keep\n")
+        before = self.snapshot()
+        hub_before = {p: (self.notes / p).read_text() if (self.notes / p).exists() else None
+                      for p in ("Projects/TrackerHub/catalog.json", "tracker-mindmaps.html")}
+        stub = self.tmp / "stubbin"
+        stub.mkdir()
+        for name in ("gh", "git-push-marker"):
+            (stub / name).write_text(f'#!/bin/sh\n: > "{self.tmp}/{name}.called"\nexit 1\n')
+            (stub / name).chmod(0o755)
+        self.env.pop("WT_OWNER")
+        result = self.run_script(FINISH, "--tracker-dir", str(tracker_dir),
+                                 "--no-push", "--title", "ignored", "--no-pr",
+                                 env_extra={"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
+                                            "TRACKER_WT": str(self.tmp / "nowhere" / "wt.sh")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        status = git(self.notes, "status", "--porcelain")
+        self.assertIn("example-project-state.json", status)
+        self.assertIn("example-project-mindmap.html", status)
+        self.assertIn("?? unrelated.md", status)
+        self.assertEqual(git(self.notes, "diff", "--cached", "--name-only"), "", "nothing staged")
+        for p, text in hub_before.items():
+            self.assertEqual((self.notes / p).read_text() if (self.notes / p).exists() else None, text)
+        self.assertNotIn("HUB_ARGS=", result.stdout)
+        self.assertFalse((self.tmp / "gh.called").exists())
+        self.assertIn("live checkout", result.stdout)
+        self.assertIn("pending", result.stdout)
+        self.assertIn("ignored", result.stdout)
+        self.assertFalse(self.owners.exists())
+
+    def test_finish_in_place_refuses_a_linked_worktree(self):
+        self.in_place()
+        linked = self.tmp / "linked"
+        git(self.notes, "worktree", "add", "-q", "-b", "docs/linked", str(linked))
+        self.change_state(linked / self.tracker_rel)
+        before = git(linked, "status", "--porcelain")
+        result = self.run_script(FINISH, "--tracker-dir", str(linked / self.tracker_rel))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("live checkout", result.stderr)
+        self.assertEqual(git(linked, "status", "--porcelain"), before)
+        self.assertEqual(git(linked, "log", "--format=%s", "-1"), "configure tracker")
+
+    def test_finish_in_place_keeps_the_stale_png_refusal(self):
+        self.in_place()
+        tracker_dir = self.notes / self.tracker_rel
+        self.change_state(tracker_dir)
+        (tracker_dir / "example-project-mindmap.png").write_bytes(b"\x89PNG stale")
+        bindir, _ = fake_renderers(self.tmp, rsvg=None)
+        kept = [d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "rsvg-convert").exists()]
+        path = os.pathsep.join([str(bindir), *kept])
+        if not all(shutil.which(tool, path=path) for tool in ("git", "python3")):
+            self.skipTest("git and python3 are only installed beside rsvg-convert here")
+        self.env.pop("TRACKER_NO_PNG")
+        result = self.run_script(FINISH, "--tracker-dir", str(tracker_dir), env_extra={"PATH": path})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("would ship stale", result.stderr)
+
+
 class MigrationTests(unittest.TestCase):
     """Round-trip: an old-style tracker built from the example must migrate back to it."""
 

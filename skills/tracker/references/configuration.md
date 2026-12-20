@@ -32,6 +32,18 @@ may be outside the notes repository and is resolved against the primary checkout
 including when finishing from its task worktree. A configured companion receives
 its own owned input worktree; it is never committed or pushed by the tracker.
 
+`publication` is optional: `"pull-request"` (the default) or `"in-place"`; any
+other value is a configuration error. In `"pull-request"` mode the helpers use
+owned task worktrees, branches, commits and a PR, as described here. In
+`"in-place"` mode, for a live, auto-committing notes repository, edits go in the
+live checkout: `tracker-begin.sh` creates no worktree, branch or ownership
+record, runs no `git fetch` and needs neither `WT_OWNER` nor `wt.sh`;
+`tracker-finish.sh` renders and checks, then stops without `git add`, commit,
+push, PR or hub rebuild, and refuses a tracker inside a linked worktree.
+`--no-push`, `--no-pr` and `--title` are ignored. Because hub catalogs pin
+committed tracker revisions, the hub is not rebuilt in place; its refresh is
+pending until the repository's own automation commits.
+
 Both shell helpers accept `--config FILE`. An explicitly missing config is an
 error. Begin accepts `--notes`, `--work`, `--project`, `--date`, `--base`.
 Finish accepts `--tracker-dir`, `--work`, `--title`, `--no-push`, `--no-pr`.
