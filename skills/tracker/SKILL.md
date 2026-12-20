@@ -28,13 +28,21 @@ before asking a narrowly scoped question.
 
 ## Update sequence
 
-1. **Use an isolated owned worktree.** Set `WT_OWNER` to the current session ID.
+1. **Choose where to edit.** Read the notes repository's own agent instructions and
+   `.tracker-workflow.json` before choosing. When either says in place (the key
+   `"publication": "in-place"`), edit the live checkout: write the state and the
+   rendered views together (an auto-commit can happen at any moment), leave
+   unrelated files alone, and never create a worktree, branch, commit or PR
+   there. `tracker-begin.sh` then makes nothing, refuses a linked worktree, and prints
+   `TRACKER_PUBLICATION=in-place`, `TRACKER_WORKTREE` (the live checkout) and
+   `TRACKER_DIR`; skip to step 2. Otherwise, the default, **use an isolated owned
+   worktree.** Set `WT_OWNER` to the current session ID.
    Run `bash "$TRACKER_SKILL/scripts/tracker-begin.sh" --notes "$NOTES" --project
    "Example Project"`. The helper uses the sibling `ai-scratch` skill's `wt.sh`,
    or `TRACKER_WT`, and prints `TRACKER_WORKTREE`, `TRACKER_DIR`, the branch and
    optional hub input worktree. Treat output as key/value data; do not shell-evaluate
-   it. Read or assign the reported paths directly, preserving spaces. It never
-   edits the live notes checkout. If local default-branch changes are unpublished,
+   it. Read or assign the reported paths directly, preserving spaces. In this
+   mode it never edits the live notes checkout. If local default-branch changes are unpublished,
    inspect them and use `--base REF` only deliberately; a PR needs that base
    published first. Do not silently discard local context.
 
@@ -87,7 +95,11 @@ before asking a narrowly scoped question.
    view and summary. `--check` detects rendering drift, not truth of project
    claims. Never edit rendered views by hand.
 
-7. **Prepare the PR.** With publication authority, run
+7. **Finish.** In place, run `tracker-finish.sh --tracker-dir DIR` for the
+   render and checks only: it stages, commits, pushes and opens nothing, refuses a
+   linked worktree, and does not rebuild the hub (catalogs pin committed
+   revisions, so its refresh is pending until the repository's own automation
+   commits). Report that pending refresh. Otherwise prepare the PR. With publication authority, run
    `bash "$TRACKER_SKILL/scripts/tracker-finish.sh" --tracker-dir DIR`; otherwise add `--no-push`.
    The helper verifies ownership, renders, checks, optionally rebuilds the hub,
    and commits. A PNG is refreshed or refused, never silently left stale. Hub

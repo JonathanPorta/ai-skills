@@ -22,7 +22,9 @@ Read repository instructions, the project README/checkpoint, existing prompt
 index, tracker state and recent evidence before editing. Resolve the notes root,
 project directory, repositories and publication convention from the request or
 repository configuration; do not assume a user's home path or assistant runtime.
-Use a review branch or isolated worktree rather than an auto-committing live vault.
+Use a review branch or isolated worktree, unless the notes repository's own
+instructions or `.tracker-workflow.json` (`"publication": "in-place"`) say to edit
+the live checkout; then write state and views together and create no branch or PR.
 Honor already granted publication scope; opening a PR does not authorize merging.
 
 For a new project, read [the contract](references/contract.md), then initialize:

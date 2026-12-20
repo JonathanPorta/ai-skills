@@ -43,10 +43,13 @@ def inside(repo, value, name):
 
 def settings(repo, config, checkout_root=None):
     data = read(config) if config.exists() else {}
-    if not isinstance(data, dict) or set(data) - {'schema_version', 'projects_dir', 'branch_prefix', 'hub'}:
+    if not isinstance(data, dict) or set(data) - {'schema_version', 'projects_dir', 'branch_prefix', 'publication', 'hub'}:
         raise ValueError('unknown tracker workflow settings')
     if config.exists() and (type(data.get('schema_version')) is not int or data['schema_version'] != 1):
         raise ValueError('schema_version must be 1')
+    publication = data.get('publication', 'pull-request')
+    if type(publication) is not str or publication not in ('pull-request', 'in-place'):
+        raise ValueError('publication must be "pull-request" or "in-place"')
     hub = data.get('hub', {})
     if not isinstance(hub, dict) or set(hub) - {'script', 'config', 'outputs', 'companion_repository', 'companion_checkout'}:
         raise ValueError('unknown hub settings')
@@ -66,6 +69,7 @@ def settings(repo, config, checkout_root=None):
     return {
         'tracker_projects_dir': inside(repo, data.get('projects_dir', 'Projects'), 'projects_dir'),
         'tracker_branch_prefix': prefix,
+        'tracker_publication': publication,
         'tracker_hub_script': inside(repo, hub.get('script', 'Projects/TrackerHub/build.py'), 'hub.script'),
         'tracker_hub_config': inside(repo, hub.get('config', 'Projects/TrackerHub/config.json'), 'hub.config'),
         'tracker_hub_outputs': outputs,

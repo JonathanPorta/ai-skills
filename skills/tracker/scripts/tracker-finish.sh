@@ -8,6 +8,10 @@
 # commit). Push and PR creation happen only with explicit operator authority
 # for the notes repository; pass --no-push to stop at the local commits.
 #
+# In a notes repository whose .tracker-workflow.json sets "publication": "in-place",
+# this renders and checks in the live checkout and stops: no add, commit, push,
+# pull request or hub rebuild, and no ownership record is needed.
+#
 # Guarantees:
 #   - runs only in a wt.sh task worktree with an ownership record (as made by
 #     tracker-begin.sh), never the live vault;
@@ -45,6 +49,20 @@ worktree="$(git -C "$tracker_dir" rev-parse --show-toplevel)"
 worktree="$(cd "$worktree" && pwd -P)"
 task="$(basename "$worktree")"
 wt_root="$(dirname "$(dirname "$worktree")")"
+# The mode comes from the configuration of the repository that holds the tracker.
+publication="$(python3 "$skill_dir/scripts/workflow_config.py" --repo "$worktree" ${config:+--config "$config"} | sed -n 's/^tracker_publication=//p'; exit "${PIPESTATUS[0]}")" || exit 2
+in_place=0
+if [ "$publication" = "in-place" ]; then
+  in_place=1
+  if [ -f "$worktree/.git" ]; then
+    printf 'refusing: %s is a linked worktree; in-place publication edits the live checkout of the notes repository\n' "$worktree" >&2
+    exit 2
+  fi
+  if [ "$open_pr" -eq 0 ] || [ "$push" -eq 0 ] || [ -n "$title" ]; then
+    printf 'in-place publication: --no-push, --no-pr and --title are ignored\n'
+  fi
+fi
+if [ "$in_place" -eq 0 ]; then
 wt="${TRACKER_WT:-$skill_dir/../ai-scratch/scripts/wt.sh}"
 [ -x "$wt" ] || { printf 'wt.sh not found at %s; install the ai-scratch skill or set TRACKER_WT\n' "$wt" >&2; exit 2; }
 # shellcheck source=/dev/null
@@ -76,6 +94,7 @@ default="${default:-main}"
 case "$branch" in
   "$default"|master|HEAD) printf 'refusing to finish on %s; run tracker-begin.sh first\n' "$branch" >&2; exit 2 ;;
 esac
+fi
 
 rel="${tracker_dir#"$worktree"/}"
 project="$(basename "$(dirname "$tracker_dir")")"
@@ -87,6 +106,8 @@ if grep -q 'TODO' "$state_file"; then
 fi
 stem="$(basename "$state_file" -project-state.json)-project-mindmap"
 
+sibling=""
+if [ "$in_place" -eq 0 ]; then
 # When the hub needs a companion, it must be usable before anything is committed.
 primary="$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)"
 primary="${primary%/.git}"
@@ -109,6 +130,7 @@ if [ -f "$hub" ]; then
       exit 1
     fi
   fi
+fi
 fi
 
 # The PNG is part of what ships. Re-render it or refuse to publish a stale one.
@@ -139,6 +161,15 @@ python3 "$render" --tracker-dir "$tracker_dir" --check
 if ! grep -q 'Snapshot' "$tracker_dir/README.md"; then
   printf 'README.md has no Snapshot line; update the narrative with the map\n' >&2
   exit 1
+fi
+
+if [ "$in_place" -eq 1 ]; then
+  printf 'TRACKER_PUBLICATION=in-place\n'
+  printf 'RENDERED=%s\n' "$tracker_dir"
+  printf '%s\n' "$png_note"
+  printf 'Rendered and checked in the live checkout; nothing was staged, committed, pushed or opened.\n'
+  printf 'The hub catalog pins committed tracker revisions, so the hub was not rebuilt; its refresh is pending until the repository'"'"'s own automation commits.\n'
+  exit 0
 fi
 
 git --literal-pathspecs -C "$worktree" add -A -- "$rel"
