@@ -735,7 +735,9 @@ checkout_busy() {  # <dir> <head> <since>
     gd="$(g -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
     for f in "$gd/index" "$gd/HEAD" "$gd/logs/HEAD"; do
       [ -e "$f" ] || continue
-      m="$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)" || return 2
+      # GNU stat first: there `-f` means "file system" and prints something else.
+      m="$(stat -c %Y -- "$f" 2>/dev/null)" || m="$(stat -f %m -- "$f" 2>/dev/null)" || return 2
+      case "$m" in ''|*[!0-9]*) return 2;; esac
       if [ "$m" -gt "$since" ]; then printf 'git activity in %s since the review' "$dir"; return 0; fi
     done
   fi
