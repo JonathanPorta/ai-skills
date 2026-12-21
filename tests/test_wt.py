@@ -9,6 +9,7 @@ shape scratch-sweep.sh consumes.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -942,349 +943,329 @@ class TestWorkspaces(WtFixture):
 
 
 class TestOwner(WtFixture):
-    """wt.sh owner: is a branch someone's active work? Read-only; 0 free, 1 owned, 2 unknown."""
+    """wt.sh handoff / owner: a repair worker may touch a branch only after its owner said so.
 
-    SID = "0a1b2c3d-1111-2222-3333-444455556666"
-    OWNER = f"impl-01 ({SID})"
+    owner reads ownership records only: exit 0 free, 1 owned, 2 unknown.
+    """
 
-    def owner(self, branch: str, head: str, *extra: str, **env: str):
-        return self.wt("owner", "demo", branch, "--head", head, *extra,
-                       WT_SESSION_DIRS=str(self.tmp / "sessions"), **env)
-
-    def session(self, status: str, pid: int | None = None) -> None:
-        d = self.tmp / "sessions"
-        d.mkdir(exist_ok=True)
-        (d / "1.json").write_text(
-            '{"pid":%d,"sessionId":"%s","cwd":"/x","status":"%s"}\n' % (pid or os.getpid(), self.SID, status))
+    OWNER = "impl-01 (0a1b2c3d-1111-2222-3333-444455556666)"
+    PR = "https://github.com/example/demo/pull/7"
+    OTHER_SHA = "0123456789abcdef0123456789abcdef01234567"
 
     def pushed(self, task: str = "task1"):
-        """A task worktree whose one commit is pushed: the reviewed head."""
+        """A task worktree whose one commit is pushed to origin: (path, head, branch)."""
         path, _ = self.start(task, owner=self.OWNER)
         self.commit_in(path)
         git(path, "push", "-q", "-u", "origin", "HEAD")
         return path, git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
 
-    def test_no_record_for_the_branch_is_unknown(self):
-        head = git(self.primary, "rev-parse", "HEAD")
-        r = self.owner("jp/f/nobody", head)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("unknown: no ownership record", r.stdout)
+    def owner(self, branch: str, head: str, pr: str | None = None, **env: str):
+        return self.wt("owner", "demo", branch, "--pr", pr or self.PR, "--head", head, **env)
 
-    def test_a_released_record_is_free(self):
+    def handoff(self, task: str = "task1", *extra: str, owner: str | None = None, pr: str | None = None):
+        args = ["handoff", "demo", task, *extra] if pr == "" else ["handoff", "demo", task, "--pr", pr or self.PR, *extra]
+        return self.wt(*args, owner=owner or self.OWNER)
+
+    def handed_off(self, task: str = "task1"):
+        path, head, branch = self.pushed(task)
+        r = self.handoff(task)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return path, head, branch
+
+    def rec(self, task: str = "task1") -> dict:
+        return json.loads(self.record(task))
+
+    def assertState(self, r, code: int, text: str):
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(text, r.stdout)
+
+    def assertRefused(self, r, task: str = "task1", before: str | None = None):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        if before is not None:
+            self.assertEqual(self.record(task), before)
+
+    # --- owner: the three answers ---
+
+    def test_no_record_for_the_branch_is_unknown(self):
+        r = self.owner("jp/f/nobody", self.OTHER_SHA)
+        self.assertState(r, 2, "unknown: no ownership record names jp/f/nobody")
+
+    def test_a_record_that_never_handed_off_is_owned(self):
+        _, head, branch = self.pushed()
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_a_handoff_at_the_pushed_commit_is_free(self):
+        _, head, branch = self.handed_off()
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_a_handoff_is_stale_for_another_head(self):
+        _, head, branch = self.handed_off()
+        self.assertState(self.owner(branch, self.OTHER_SHA), 1, "stale")
+
+    def test_a_handoff_is_not_valid_for_another_pull_request(self):
+        _, head, branch = self.handed_off()
+        r = self.owner(branch, head, pr="https://github.com/example/demo/pull/8")
+        self.assertState(r, 1, "stale")
+
+    def test_a_revoked_handoff_is_owned_again(self):
+        _, head, branch = self.handed_off()
+        r = self.handoff("task1", "--revoke")
+        self.assertState(r, 0, "revoked")
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_resuming_the_task_withdraws_the_handoff_and_says_so(self):
+        _, head, branch = self.handed_off()
+        r = self.wt("start", "demo", "task1", "--no-fetch", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("withdrawn", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_resuming_a_task_that_never_handed_off_prints_no_withdrawal(self):
+        self.pushed()
+        r = self.wt("start", "demo", "task1", "--no-fetch", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("withdrawn", r.stderr)
+
+    def test_a_released_record_without_a_handoff_is_unknown(self):
         path, head, branch = self.pushed()
         self.land(path)
         self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
-        self.session("busy")
-        r = self.owner(branch, head)
+        self.assertState(self.owner(branch, head), 2, "released without a repair hand-off")
+
+    def test_a_handed_off_record_that_is_later_released_still_reads_free(self):
+        path, head, branch = self.handed_off()
+        self.land(path)
+        r = self.wt("finish", "demo", "task1", "--release", owner=self.OWNER)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("free: released", r.stdout)
+        self.assertTrue(self.rec()["released"])
+        self.assertState(self.owner(branch, head), 0, "free:")
 
-    def test_the_branch_checked_out_in_the_primary_is_owned(self):
-        head = git(self.primary, "rev-parse", "HEAD")
-        r = self.owner("human-branch", head)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("checked out in the primary", r.stdout)
+    def second_record(self, branch: str, handed_off: bool) -> None:
+        """A second unreleased record naming the same branch, written by hand."""
+        d = self.rec()
+        d.update(task="task2", owner_session="impl-02 (other-session)", worktree=str(self.wt_root / "task2"))
+        if not handed_off:
+            for k in ("handoff_pr", "handoff_branch", "handoff_head", "handoff_at"):
+                d.pop(k, None)
+        (self.owners / "demo" / "task2.json").write_text(json.dumps(d, indent=2) + "\n")
 
-    def test_uncommitted_work_is_owned_even_when_the_session_is_gone(self):
+    def test_two_records_for_a_branch_where_only_one_handed_off_is_owned(self):
+        _, head, branch = self.handed_off()
+        self.second_record(branch, handed_off=False)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_two_records_that_both_handed_off_is_free(self):
+        _, head, branch = self.handed_off()
+        self.second_record(branch, handed_off=True)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    # --- owner: unreadable entries are never free ---
+
+    def test_a_directory_in_the_record_folder_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "bad.json").mkdir()
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    def test_a_dangling_symlink_in_the_record_folder_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "bad.json").symlink_to(self.tmp / "nowhere.json")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a mode-0 file")
+    def test_an_unreadable_record_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        bad = self.owners / "demo" / "bad.json"
+        bad.write_text("{}\n")
+        bad.chmod(0)
+        try:
+            self.assertState(self.owner(branch, head), 2, "unknown:")
+        finally:
+            bad.chmod(0o600)
+
+    def test_a_malformed_record_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "broken.json").write_text("{ not json\n")
+        self.assertState(self.owner(branch, head), 2, "malformed")
+
+    # --- the two cases once reported wrongly free ---
+
+    def test_a_clean_idle_worktree_is_owned_when_no_process_or_session_can_be_seen(self):
         path, head, branch = self.pushed()
-        (path / "wip").write_text("x\n")
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("uncommitted work", r.stdout)
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        for f in ("index", "HEAD", "logs/HEAD"):
+            if (gd / f).exists():
+                os.utime(gd / f, (1_600_000_000, 1_600_000_000))
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        (stubs / "ps").write_text("#!/bin/sh\nexit 1\n")
+        (stubs / "ps").chmod(0o755)
+        empty = self.tmp / "no-sessions"
+        empty.mkdir()
+        r = self.owner(branch, head, WT_SESSION_DIRS=str(empty), PATH=f"{stubs}:{os.environ['PATH']}")
+        self.assertState(r, 1, "has not handed off")
 
-    def test_an_unpublished_commit_is_owned(self):
+    def test_a_file_hidden_with_assume_unchanged_does_not_make_the_branch_free(self):
         path, head, branch = self.pushed()
-        self.commit_in(path, "h")
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("not in the reviewed head", r.stdout)
-
-    def test_a_checkout_behind_the_reviewed_head_holds_nothing(self):
-        path, head, branch = self.pushed()
-        other = self.tmp / "other"
-        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True)
-        git(other, "checkout", "-q", branch)
-        self.commit_in(other, "later")
-        git(other, "push", "-q", "origin", "HEAD")
-        git(self.primary, "fetch", "-q", "origin")
-        self.session("busy", pid=2 ** 22 + 12345)   # the owner's session has ended
-        r = self.owner(branch, git(other, "rev-parse", "HEAD"))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_a_clean_worktree_of_a_session_that_has_ended_is_free(self):
-        _, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)   # registry entry, no such process
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("has ended", r.stdout)
-
-    def test_a_session_no_registry_knows_is_never_free(self):
-        import time
-        path, head, branch = self.pushed()      # no registry file at all
-        now = int(time.time())
-        self.backdate(path, now - 500000)
-        for extra in ((), ("--since", str(now - 120)), ("--since", str(now - 400000))):
-            r = self.owner(branch, head, *extra)
-            self.assertEqual(r.returncode, 2, f"{extra}: {r.stdout}{r.stderr}")
-            self.assertIn("no session registry shows", r.stdout)
-
-    def test_a_registry_entry_without_a_process_id_is_not_taken_for_ended(self):
-        _, head, branch = self.pushed()
-        d = self.tmp / "sessions"
-        d.mkdir(exist_ok=True)
-        for body in ('{"sessionId":"%s","status":"idle"}', '{"pid":null,"sessionId":"%s"}', '{"pid":0,"sessionId":"%s"}'):
-            (d / "1.json").write_text(body % self.SID + "\n")
-            for extra in ((), ("--since", "1")):
-                r = self.owner(branch, head, *extra)
-                self.assertNotEqual(r.returncode, 0, f"{body} {extra}: {r.stdout}{r.stderr}")
-        # ... and one live entry among them still wins.
-        (d / "2.json").write_text('{"pid":%d,"sessionId":"%s","status":"idle"}\n' % (os.getpid(), self.SID))
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def test_a_process_that_exists_but_cannot_be_signalled_is_live(self):
-        _, head, branch = self.pushed()
-        self.session("idle", pid=1)             # init: another user's process unless we are root
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def live_within_grace(self, owner: str) -> None:
-        import time
-        path, _ = self.start("task1", owner=owner)
-        self.commit_in(path)
-        git(path, "push", "-q", "-u", "origin", "HEAD")
-        head, branch = git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
-        now = int(time.time())
-        self.backdate(path, now - 1000)
-        self.session("idle")
-        r = self.owner(branch, head, "--since", str(now - 5))
-        self.assertEqual(r.returncode, 1, f"{owner!r}: {r.stdout}{r.stderr}")
-        self.assertIn("live session", r.stdout)
-        self.assertIn("(idle)", r.stdout)
-
-    def test_a_bare_session_id_is_recognized(self):
-        self.live_within_grace(self.SID)
-
-    def test_a_session_id_in_other_decoration_is_recognized(self):
-        self.live_within_grace(f"impl-01 [{self.SID}]")
-
-    def test_a_shortened_session_id_is_recognized(self):
-        self.live_within_grace(f"impl-01 ({self.SID[:8]})")
-
-    def test_an_untracked_file_counts_when_the_checkout_hides_untracked_files(self):
-        path, head, branch = self.pushed()
-        git(path, "config", "status.showUntrackedFiles", "no")
-        (path / "wip").write_text("x\n")
-        self.session("busy", pid=2 ** 22 + 12345)
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("uncommitted work", r.stdout)
-
-    def test_an_unpublished_commit_counts_when_the_checkout_is_gone(self):
-        path, head, branch = self.pushed()
-        self.commit_in(path, "h")                      # local only
-        git(self.primary, "worktree", "remove", "--force", str(path))
-        self.session("busy", pid=2 ** 22 + 12345)
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("local branch", r.stdout)
-
-    def test_a_gone_checkout_with_nothing_unpublished_follows_the_session_rules(self):
-        path, head, branch = self.pushed()
-        git(self.primary, "worktree", "remove", "--force", str(path))
-        self.session("busy", pid=2 ** 22 + 12345)
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_a_local_branch_that_cannot_be_compared_is_unknown(self):
-        path, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        r = self.owner(branch, "0123456789abcdef0123456789abcdef01234567")
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("cannot be compared", r.stdout)
-
-    def test_a_branch_in_the_middle_of_a_rebase_is_owned(self):
-        path, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        # A rebase stopped at an edit: HEAD is detached, the branch name lives in rebase-merge.
-        subprocess.run(["git", "-C", str(path), "-c", "sequence.editor=sed -i.bak 's/^pick/edit/'",
-                        "rebase", "-i", "HEAD~1"], check=True, capture_output=True)
-        self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("rebase or bisect", r.stdout)
-
-    def bisecting(self, repo_dir: Path) -> None:
-        """Three more commits, then a bisect that leaves HEAD detached in the middle."""
-        for name in ("b1", "b2", "b3"):
-            self.commit_in(repo_dir, name)
-        subprocess.run(["git", "-C", str(repo_dir), "bisect", "start", "HEAD", "HEAD~3"],
-                       check=True, capture_output=True)
-        self.assertEqual(git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
-
-    def test_a_branch_being_bisected_in_a_task_worktree_is_owned(self):
-        path, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        self.bisecting(path)
-        r = self.owner(branch, git(path, "rev-parse", branch), "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def test_a_branch_being_bisected_in_the_primary_is_owned(self):
-        path, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        git(self.primary, "worktree", "remove", "--force", str(path))
-        git(self.primary, "checkout", "-q", branch)
-        self.bisecting(self.primary)
-        r = self.owner(branch, git(self.primary, "rev-parse", branch), "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("primary", r.stdout)
-
-    def test_a_submodule_change_counts_when_the_checkout_ignores_submodules(self):
-        import time
-        sub = self.tmp / "subsrc"
-        subprocess.run(["git", "init", "-q", str(sub)], check=True)
-        (sub / "f").write_text("1\n")
-        git(sub, "add", "-A"); git(sub, "commit", "-q", "-m", "sub")
-        path, _ = self.start("task1", owner=self.OWNER)
-        subprocess.run(["git", "-C", str(path), "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub"],
-                       check=True, capture_output=True)
-        git(path, "commit", "-q", "-m", "add sub")
-        git(path, "push", "-q", "-u", "origin", "HEAD")
-        head, branch = git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
-        now = int(time.time())
-        self.backdate(path, now - 1000)
-        self.session("busy", pid=2 ** 22 + 12345)
-        self.assertEqual(self.owner(branch, head, "--since", str(now - 500)).returncode, 0)   # control
-        (path / "sub" / "f").write_text("changed\n")
-        git(path, "config", "diff.ignoreSubmodules", "all")
-        self.assertEqual(git(path, "status", "--porcelain"), "")       # hidden from a plain status
-        r = self.owner(branch, head, "--since", str(now - 500))
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("uncommitted work", r.stdout)
-
-    def test_a_file_withheld_from_status_is_not_free(self):
-        import time
-        path, head, branch = self.pushed()
-        now = int(time.time())
-        self.session("busy", pid=2 ** 22 + 12345)
         tracked = git(path, "ls-files").splitlines()[0]
         git(path, "update-index", "--assume-unchanged", tracked)
         (path / tracked).write_text("edited behind git's back\n")
         self.assertEqual(git(path, "status", "--porcelain"), "")
-        self.backdate(path, now - 1000)
-        r = self.owner(branch, head, "--since", str(now - 500))
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("withheld", r.stdout)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
 
-    def test_an_entry_in_the_record_folder_that_is_not_a_readable_record_is_unknown(self):
+    # --- handoff refusals ---
+
+    def test_handoff_by_a_different_owner_is_refused(self):
         _, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        self.assertEqual(self.owner(branch, head).returncode, 0)        # control
-        bad = self.owners / "demo" / "bad.json"
-        bad.mkdir()
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        bad.rmdir()
-        bad.symlink_to(self.tmp / "nowhere.json")                      # dangling link
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        bad.unlink()
-        if os.geteuid() != 0:
-            bad.write_text("{}\n"); bad.chmod(0)
-            r = self.owner(branch, head)
-            bad.chmod(0o600)
-            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        before = self.record()
+        for r in (self.handoff(owner="impl-99 (someone-else)"),
+                  self.wt("handoff", "demo", "task1", "--pr", self.PR, "--owner", "impl-99 (someone-else)", owner=self.OWNER)):
+            self.assertRefused(r, before=before)
+            self.assertIn("owned by", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
 
-    def test_an_unfinished_merge_is_owned(self):
+    def test_revoke_by_a_different_owner_is_refused(self):
+        _, head, branch = self.handed_off()
+        before = self.record()
+        r = self.handoff("task1", "--revoke", owner="impl-99 (someone-else)")
+        self.assertRefused(r, before=before)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_handoff_with_uncommitted_changes_is_refused(self):
         path, head, branch = self.pushed()
-        self.session("busy", pid=2 ** 22 + 12345)
-        import time
-        now = int(time.time())
-        self.backdate(path, now - 1000)
-        self.assertEqual(self.owner(branch, head, "--since", str(now - 500)).returncode, 0)   # control
+        (path / "wip").write_text("x\n")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("uncommitted", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_of_an_unpushed_commit_is_refused(self):
+        path, head, branch = self.pushed()
+        self.commit_in(path, "h")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not what was pushed", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_from_a_detached_head_is_refused(self):
+        path, head, branch = self.pushed()
+        git(path, "checkout", "-q", "--detach")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not on a branch", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_of_a_branch_never_pushed_is_refused(self):
+        path, _ = self.start("task1", owner=self.OWNER)
+        self.commit_in(path)
+        branch, head = git(path, "rev-parse", "--abbrev-ref", "HEAD"), git(path, "rev-parse", "HEAD")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not on origin", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_without_a_pull_request_is_refused(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        r = self.handoff(pr="")
+        self.assertRefused(r, before=before)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_with_something_that_is_not_a_github_pull_request_url_is_refused(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        for bad in ("https://example.com/a/b/pull/7", "https://github.com/a/b/issues/7",
+                    "https://github.com/a/b/pull/x", "7", "https://github.com/a/b/pull/"):
+            r = self.handoff(pr=bad)
+            self.assertRefused(r, before=before)
+            self.assertEqual(r.returncode, 2, f"{bad}: {r.stdout}{r.stderr}")
+            self.assertIn("pull request URL", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_of_a_released_task_is_refused(self):
+        path, head, branch = self.pushed()
+        self.land(path)
+        self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("released", r.stderr)
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    def test_handoff_of_an_unknown_task_is_refused(self):
+        r = self.handoff("nosuchtask")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no ownership record", r.stderr)
+        self.assertFalse((self.owners / "demo" / "nosuchtask.json").exists())
+
+    # --- handoff success ---
+
+    def test_handoff_prints_that_it_handed_off_and_records_the_statement(self):
+        _, head, branch = self.pushed()
+        r = self.handoff()
+        self.assertState(r, 0, "handed off")
+        d = self.rec()
+        self.assertEqual((d["handoff_pr"], d["handoff_branch"], d["handoff_head"], d["pr"]),
+                         (self.PR, branch, head, self.PR))
+        self.assertTrue(d["handoff_at"])
+
+    def test_handoff_leaves_the_task_neither_complete_nor_released_and_listable(self):
+        path, _, _ = self.handed_off()
+        d = self.rec()
+        self.assertFalse(d.get("complete", False))
+        self.assertFalse(d.get("released", False))
+        self.assertTrue(path.is_dir())
+        r = self.wt("list", "demo", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("task1", r.stdout)
+
+    def test_handoff_twice_is_fine(self):
+        _, head, branch = self.handed_off()
+        r = self.handoff()
+        self.assertState(r, 0, "handed off")
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_a_new_push_and_a_new_handoff_move_the_free_commit(self):
+        path, old, branch = self.handed_off()
+        self.commit_in(path, "h")
+        git(path, "push", "-q", "origin", "HEAD")
+        new = git(path, "rev-parse", "HEAD")
+        self.assertState(self.handoff(), 0, "handed off")
+        self.assertState(self.owner(branch, new), 0, "free:")
+        self.assertState(self.owner(branch, old), 1, "stale")
+
+    def test_owner_writes_nothing(self):
+        path, head, branch = self.handed_off()
         gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
-        (gd / "MERGE_HEAD").write_text(head + "\n")
-        r = self.owner(branch, head, "--since", str(now - 500))
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("unfinished git operation", r.stdout)
+        snap = lambda: (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns)
+        before = snap()
+        self.assertEqual(self.owner(branch, head).returncode, 0)
+        self.assertEqual(before, snap())
+
+    # --- owner usage errors ---
 
     def test_an_option_without_its_value_is_a_usage_error_not_a_hang(self):
         _, head, branch = self.pushed()
-        for opt in ("--head", "--since", "--grace-idle", "--grace-busy"):
-            args = ["owner", "demo", branch] + ([] if opt == "--head" else ["--head", head]) + [opt]
-            r = self.wt(*args)     # a hang ends in the fixture's timeout
-            self.assertEqual(r.returncode, 2, f"{opt}: {r.stdout}{r.stderr}")
+        for args in (["owner", "demo", branch, "--pr", self.PR, "--head"],
+                     ["owner", "demo", branch, "--head", head, "--pr"]):
+            r = self.wt(*args)
+            self.assertEqual(r.returncode, 2, f"{args}: {r.stdout}{r.stderr}")
             self.assertIn("needs a value", r.stderr)
 
-    def backdate(self, path: Path, when: int) -> None:
-        """Make the worktree's git files older than <when>, as if nothing touched it since."""
-        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
-        for f in ("index", "HEAD", "logs/HEAD"):
-            if (gd / f).exists():
-                os.utime(gd / f, (when, when))
-
-    def test_a_live_session_keeps_the_branch_inside_its_grace(self):
-        import time
-        path, head, branch = self.pushed()
-        now = int(time.time())
-        self.backdate(path, now - 1000)
-        self.session("idle")
-        r = self.owner(branch, head, "--since", str(now - 5))
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("live session", r.stdout)
-        self.assertIn("(idle)", r.stdout)
-        r = self.owner(branch, head, "--since", str(now - 5), "--grace-idle", "1")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("left the branch untouched", r.stdout)
-
-    def test_git_activity_after_the_review_keeps_the_branch_owned_past_any_grace(self):
-        import time
-        _, head, branch = self.pushed()          # the commit is the activity
-        self.session("idle")
-        r = self.owner(branch, head, "--since", str(int(time.time()) - 100000), "--grace-idle", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("git activity", r.stdout)
-
-    def test_a_busy_session_inside_its_longer_grace_is_owned_and_an_idle_one_past_its_shorter_grace_is_free(self):
-        import time
-        path, head, branch = self.pushed()
-        now = int(time.time())
-        self.backdate(path, now - 1000)
-        since = str(now - 120)
-        self.session("busy")
-        r = self.owner(branch, head, "--since", since)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("live session", r.stdout)
-        self.assertIn("(busy)", r.stdout)
-        self.session("idle")
-        r = self.owner(branch, head, "--since", since)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_a_live_session_without_a_review_time_is_owned(self):
+    def test_a_missing_pr_or_head_is_a_usage_error(self):
         _, head, branch = self.pushed()
-        self.session("idle")
-        r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def test_a_malformed_record_is_unknown(self):
-        _, head, branch = self.pushed()
-        (self.owners / "demo" / "broken.json").write_text("{ not json\n")
-        r = self.owner(branch, head)
+        r = self.wt("owner", "demo", branch, "--head", head)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-
-    def test_usage_errors_are_not_mistaken_for_owned(self):
-        _, head, branch = self.pushed()
-        self.assertEqual(self.wt("owner", "demo", branch).returncode, 2)
-        self.assertEqual(self.wt("owner", "demo", branch, "--head", "abc").returncode, 2)
-        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--head", head).returncode, 2)
-
-    def test_owner_writes_nothing(self):
-        path, head, branch = self.pushed()
-        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
-        before = (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns)
-        r = self.owner(branch, head, "--since", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertEqual(before, (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns))
+        self.assertIn("--pr", r.stderr)
+        r = self.wt("owner", "demo", branch, "--pr", self.PR)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--head", r.stderr)
+        self.assertEqual(self.wt("owner", "demo", branch, "--pr", self.PR, "--head", "abc").returncode, 2)
+        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--pr", self.PR, "--head", head).returncode, 2)
 
 
 if __name__ == "__main__":

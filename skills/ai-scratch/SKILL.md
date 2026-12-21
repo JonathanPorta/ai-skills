@@ -198,33 +198,32 @@ scripts/wt.sh start <repo> <task> [--branch B] [--base REF] [--purpose TEXT]
 scripts/wt.sh list [<repo>]
 scripts/wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--no-fetch]
 scripts/wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
-scripts/wt.sh owner  <repo> <branch> --head SHA [--since EPOCH]   # read-only
+scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # you are done; someone else may repair it
+scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
 ```
 
-- `owner` answers one question for a caller that wants to repair a pull request
-  branch without competing with its author: is the branch someone's active work?
-  It writes nothing. `free:` (exit 0) is a closed set: it is printed only when
-  all four of these hold, and every other state is `owned:` (exit 1) or
-  `unknown:` (exit 2).
-  1. The local branch, if there is one, is at `--head` or behind it.
-  2. No checkout has the branch, or was taken off it by a rebase or bisect still
-     in progress, in the primary; and every other checkout that has it is quiet:
-     nothing changed or untracked (submodules included, whatever the checkout's
-     configuration hides), no file withheld from status (assume-unchanged or
-     skip-worktree), no unfinished rebase, merge, cherry-pick, revert or bisect,
-     no commit outside `--head`, no git activity since `--since`.
-  3. Every `*.json` entry in the repository's record folder is a readable record.
-  4. At least one record names the branch, and each one that does is released;
-     or held by a session whose registry entry names a process that no longer
-     exists; or held by a live session that left the branch untouched for its
-     grace after `--since` (`--grace-idle` 60s, `--grace-busy` 300s). A live
-     session without `--since` is `owned:`.
-  A session that no registry knows (ended and cleaned up, or a tool that keeps no
-  registry) is neither ended nor live: its branch is `unknown:` until its owner
-  runs `finish --release`. Ignored files are not work.
-  The PRRQ fix worker uses `owner` as its ownership command. To hand a pull
-  request over at once, release the task (`finish --release`); to keep a
-  repair, work in the worktree or hold the repair claim (`prrq fix claim`).
+- **You keep the repair of your pull request until you hand it off.** A change
+  request on your branch is yours to fix while you are still in the session.
+  When you have pushed, opened or updated the pull request, queued it for
+  review, and will not stay to repair it, say so as the last step of publishing:
+  `wt.sh handoff <repo> <task> --pr <url>`. That records, in your own ownership
+  record, that the repair of this pull request at the commit you pushed may be
+  done by someone else (for example the PRRQ fix worker). It is not `finish`:
+  the task is not marked complete or released and the worktree stays. It is
+  refused while the worktree has uncommitted changes or is not exactly what you
+  pushed. It ends when you run `handoff --revoke`, when you resume the task
+  with `start`, and when anyone pushes a different commit (the hand-off names
+  one commit). Nothing else hands a branch over: not queueing it, not a quiet
+  checkout, not an ended session, not elapsed time. Work whose owner left
+  without handing off stays theirs until a person decides.
+- `owner` is the read-only question a repair worker asks before it touches a
+  pull request branch, and again before it publishes: `free:` (exit 0) only
+  when an ownership record names the branch and every unreleased record that
+  names it carries a hand-off for exactly this pull request and commit;
+  `owned:` (exit 1) when a record names it without one; `unknown:` (exit 2)
+  when no record names it or a record cannot be read. It reads records only.
+  It looks at no process, clock or checkout, because none of them shows what
+  an owner intends.
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical
   primary `~/devel/portaj/<repo>` (`git worktree add`, after a fetch) and writes
   `~/devel/worktrees/.owners/<repo>/<task>.json`. It never switches the primary's

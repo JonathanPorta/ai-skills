@@ -6,7 +6,8 @@
 #   wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--owner ID] [--no-fetch]
 #   wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
 #   wt.sh relocate <repo> [--dry-run]
-#   wt.sh owner  <repo> <branch> --head SHA [--since EPOCH] [--grace-idle N] [--grace-busy N]
+#   wt.sh handoff <repo> <task> --pr URL [--revoke] [--owner ID]
+#   wt.sh owner  <repo> <branch> --pr URL --head SHA
 #
 # start   creates (or, for the same owner, resumes) ~/devel/worktrees/portaj/<repo>/<task>
 #         from the canonical primary ~/devel/portaj/<repo> without touching the branch
@@ -35,23 +36,28 @@
 #         <reason> per record and a count. --dry-run writes nothing. It runs no
 #         git command that changes a repository (run `git worktree repair` first).
 #
-# owner   read-only: is <branch> someone's active work on this machine? It answers for a
-#         caller that wants to repair the branch's pull request at --head (the reviewed
-#         commit) and must not compete with whoever is already working on it. One line:
-#           exit 0  free: ...     every record for the branch is released, or its holder
-#                                 has nothing unpublished and is not working on it
-#           exit 1  owned: ...    the branch is checked out in the primary; or a checkout
-#                                 of it has uncommitted work, commits that are not in
-#                                 --head, or git activity since --since; or the session
-#                                 that holds it is live and still inside its grace
-#           exit 2  unknown: ...  no record for the branch, or evidence that cannot be
-#                                 read. Not free.
-#         --since is when the review that asked for the repair was posted (epoch
-#         seconds). A live owner session gets --grace-idle seconds (default 60) from
-#         then when it is waiting at its prompt and --grace-busy (default 300) when it
-#         is working, to pick the repair up itself; elapsed time alone frees nothing
-#         while a checkout shows work. Live sessions are read from the agent session
-#         registries (WT_SESSION_DIRS, colon-separated; default ~/.claude*/sessions).
+# handoff  the owner of a task says: "I am done with this pull request at the commit I
+#         pushed; its repair may be done by someone else." It writes that statement
+#         (pull request, branch, commit, time) into the task's own ownership record
+#         and nothing else: the task is not marked complete or released, and the
+#         worktree stays. Only the record's owner can make or revoke it. It is
+#         refused while the worktree has uncommitted changes, is not on a branch,
+#         or is not exactly what was pushed to origin. --revoke withdraws it, and so
+#         does resuming the task with `start`.
+#
+# owner   read-only: may someone else repair <branch>'s pull request at --head? It reads
+#         ownership records and nothing else: no process, timestamp or checkout is
+#         inspected, because none of them can show what an owner intends. One line:
+#           exit 0  free: ...     a record names the branch, and every unreleased record
+#                                 that names it carries a hand-off for exactly this pull
+#                                 request and commit
+#           exit 1  owned: ...    a record names the branch without such a hand-off
+#                                 (never handed off, revoked, or handed off at another
+#                                 commit: the owner pushed since)
+#           exit 2  unknown: ...  no record names the branch, or a record in the folder
+#                                 cannot be read. Not free.
+#         Work whose owner went away without handing off stays owned until a person
+#         decides; nothing here takes it over.
 #
 # Primaries: <repo> resolves to $WT_PRIMARIES/<repo>. Optional WT_WORKSPACES (environment,
 # else ~/.ai-scratch/config; default empty) is a whitespace-separated list of directory
@@ -244,7 +250,13 @@ cmd_start() {
     if [ -d "$target" ]; then
       g -C "$primary" worktree list --porcelain | LC_ALL=C grep -qxF "worktree $target" || die "$target exists but is not a registered worktree of $primary"
       branch="$(g -C "$target" symbolic-ref -q --short HEAD 2>/dev/null || printf '(detached)')"
-      printf 'last_used\tstring\t%s\n' "$(now)" >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+      printf 'last_used\tstring\t%s\n' "$(now)" >"$WT_TMP/ov"
+      # Resuming is taking the work back: a repair hand-off does not survive it.
+      if [ -n "$(scratch_owner_record_get "$REC" handoff_head)" ]; then
+        printf 'handoff_head\tstring\t\n' >>"$WT_TMP/ov"
+        printf 'wt: the repair hand-off of %s is withdrawn because you resumed it; hand off again when you are done\n' "$repo/$task" >&2
+      fi
+      update_record "$REC" "$WT_TMP/ov"
       printf 'resumed %s\nWT_PATH=%s\nWT_BRANCH=%s\nWT_RECORD=%s\n' "$repo/$task" "$target" "$branch" "$REC"
       return 0
     fi
@@ -697,120 +709,55 @@ cmd_relocate() {
   printf '%s: %s updated, %s already-current, %s skipped%s\n' "$repo" "$n_up" "$n_cur" "$n_skip" "$([ "$dry" = 1 ] && printf ' (dry run, nothing written)')"
 }
 
-# --- owner: is this branch someone's active work? (read-only) ---
-# `free` is a closed set. It is printed only when ALL of these hold, and every
-# other state is `owned` or `unknown`:
-#   1. the local branch tip, if there is one, is the reviewed head or an ancestor;
-#   2. no checkout of this repository is on the branch, or detached from it by a
-#      rebase or bisect, in the primary; and every other such checkout is
-#      affirmatively quiet (checkout_busy);
-#   3. every entry in the repository's record folder is a readable record;
-#   4. at least one record names the branch, and each one that does is either
-#      released, or held by a session a registry shows has ended, or held by a
-#      live session that left the branch untouched for its grace after the
-#      review.
-# A session no registry knows is neither: its branch is `unknown` until its
-# owner releases it.
-
-# What the session registries say about the session named in an ownership
-# record's owner string. Prints one line:
-#   live <status>  a registry file names the session and its process exists
-#   dead           registry files name the session, each with a process id, and
-#                  none of those processes exists
-#   unknown        a registry file names the session without a usable process id
-#   absent         no registry file names it
-# The owner string may be a bare session id or carry one anywhere in it; a
-# shortened id (8 or more characters) matches the registry id it begins.
-session_state() {  # <owner string>
-  local owner="$1" dirs d f sid pid st t ids seen=0 vague=0
-  ids="$(printf '%s' "$owner" | grep -oE '[0-9A-Fa-f][0-9A-Fa-f-]{7,}' || true)"
-  [ -n "$ids" ] || { printf 'absent\n'; return 0; }
-  dirs="${WT_SESSION_DIRS:-}"
-  if [ -z "$dirs" ]; then for d in "$HOME"/.claude*/sessions; do [ -d "$d" ] && dirs="$dirs${dirs:+:}$d"; done; fi
-  local IFS=:
-  for d in $dirs; do
-    for f in "$d"/*.json; do
-      [ -e "$f" ] || continue
-      sid="$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n1)"
-      [ -n "$sid" ] || continue
-      st=""
-      while IFS= read -r t; do
-        case "$sid" in "$t"*) st=match; break;; esac
-      done <<<"$ids"
-      [ -n "$st" ] || continue
-      seen=1
-      pid="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p' "$f" 2>/dev/null | head -n1)"
-      case "$pid" in ''|0|*[!0-9]*) vague=1; continue;; esac
-      # ps, not kill -0: a process of another user exists although it cannot be signalled.
-      if ps -p "$pid" >/dev/null 2>&1; then
-        st="$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n1)"
-        printf 'live %s\n' "${st:-running}"; return 0
-      fi
-    done
+# --- repair hand-off: the owner's own statement, and the read of it ---
+cmd_handoff() {
+  local repo="${1:-}" task="${2:-}"; shift 2 2>/dev/null || usage
+  local pr="" revoke=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr)     scratch_need_value $# "$1"; pr="$2"; shift 2;;
+      --owner)  scratch_need_value $# "$1"; OWNER_OPT="$2"; shift 2;;
+      --revoke) revoke=1; shift;;
+      *) die "unknown option: $1" 2;;
+    esac
   done
-  if [ "$vague" = 1 ]; then printf 'unknown\n'
-  elif [ "$seen" = 1 ]; then printf 'dead\n'
-  else printf 'absent\n'; fi
-}
-
-# Is a checkout affirmatively quiet for a repair of <head>? Returns 1 when it is:
-# nothing git can report as changed with every hiding option overridden, no file
-# withheld from that report, no unfinished operation, HEAD at or behind <head>,
-# and no git activity since <since>. Returns 0 with the reason printed when it
-# holds work, 2 with the reason printed when that cannot be established.
-checkout_busy() {  # <dir> <head> <since>
-  local dir="$1" head="$2" since="$3" st wh gd f m
-  # The two options override what the checkout's own configuration hides.
-  st="$(g -C "$dir" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null)" \
-    || { printf 'the checkout %s is unreadable' "$dir"; return 2; }
-  if [ -n "$st" ]; then printf 'uncommitted work in %s' "$dir"; return 0; fi
-  st="$(g -C "$dir" ls-files -v 2>/dev/null)" || { printf 'the index of %s is unreadable' "$dir"; return 2; }
-  if printf '%s\n' "$st" | grep -q '^[a-zS] '; then
-    printf 'files in %s are withheld from git status (assume-unchanged or skip-worktree), so its work cannot be seen' "$dir"; return 2
+  name_ok "$repo" && name_ok "$task" || die "repo and task must be plain names" 2
+  local me; me="$(owner_id)"
+  load_record "$repo" "$task" || die "no ownership record for $repo/$task at $OWNERS_DIR/$repo/$task.json"
+  [ "$REC_STATUS" = malformed ] && die "record $REC is malformed; fix it by hand"
+  [ "$REC_OWNER" = "$me" ] || die "task $repo/$task is owned by '$REC_OWNER'; only the owner hands its repair off or takes it back"
+  if [ "$revoke" = 1 ]; then
+    printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+    printf 'revoked: the repair of %s is yours again\n' "$repo/$task"; return 0
   fi
-  gd="$(g -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'the checkout %s is unreadable' "$dir"; return 2; }
-  for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_START BISECT_LOG; do
-    if [ -e "$gd/$f" ]; then printf 'an unfinished git operation (%s) in %s' "$f" "$dir"; return 0; fi
-  done
-  wh="$(g -C "$dir" rev-parse --verify -q HEAD 2>/dev/null)" || { printf 'the checkout %s is unreadable' "$dir"; return 2; }
-  if [ "$wh" != "$head" ] && ! g -C "$dir" merge-base --is-ancestor "$wh" "$head" 2>/dev/null; then
-    printf 'commits in %s that are not in the reviewed head' "$dir"; return 0
-  fi
-  if [ -n "$since" ]; then
-    for f in "$gd/index" "$gd/HEAD" "$gd/logs/HEAD"; do
-      [ -e "$f" ] || continue
-      # GNU stat first: there `-f` means "file system" and prints something else.
-      m="$(stat -c %Y -- "$f" 2>/dev/null)" || m="$(stat -f %m -- "$f" 2>/dev/null)" || m=""
-      case "$m" in ''|*[!0-9]*) printf 'the time of %s is unreadable' "$f"; return 2;; esac
-      if [ "$m" -gt "$since" ]; then printf 'git activity in %s since the review' "$dir"; return 0; fi
-    done
-  fi
-  return 1
-}
-
-# The branch a detached checkout was taken off by an operation still in
-# progress there (a rebase or a bisect), or nothing.
-detached_from() {  # <git dir>
-  local gd="$1" f b
-  for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name" "$gd/BISECT_START"; do
-    [ -f "$f" ] || continue
-    b="$(sed -n '1{s|^refs/heads/||;p;}' "$f" 2>/dev/null)"
-    [ -n "$b" ] && { printf '%s\n' "$b"; return 0; }
-  done
-  return 0
+  [ "$REC_STATUS" = released ] && die "task $repo/$task is released; there is nothing left to hand off"
+  case "$pr" in https://github.com/*/*/pull/*[0-9]) ;; *) die "handoff needs --pr <pull request URL>" 2;; esac
+  case "${pr##*/}" in *[!0-9]*) die "handoff needs --pr <pull request URL>" 2;; esac
+  scratch_text_is_sane "$pr" || die "the pull request URL contains control characters" 2
+  local wt="$REC_WT" branch head up
+  [ -d "$wt" ] || die "worktree $wt is missing; nothing to hand off"
+  branch="$(g -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || die "$wt is not on a branch; finish what is in progress first"
+  head="$(g -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || die "cannot read HEAD in $wt"
+  [ -z "$(g -C "$wt" status --porcelain 2>/dev/null || printf '?')" ] || die "$wt has uncommitted changes; commit and push them, or remove them, before handing off"
+  up="$(g -C "$wt" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || die "$branch is not on origin as far as this repository knows; push it before handing off"
+  [ "$up" = "$head" ] || die "$branch is not what was pushed (HEAD ${head:0:12}, origin ${up:0:12}); push or pull before handing off"
+  { printf 'pr\tstring\t%s\n' "$pr"
+    printf 'handoff_pr\tstring\t%s\n' "$pr"
+    printf 'handoff_branch\tstring\t%s\n' "$branch"
+    printf 'handoff_head\tstring\t%s\n' "$head"
+    printf 'handoff_at\tstring\t%s\n' "$(now)"
+  } >"$WT_TMP/ov"
+  update_record "$REC" "$WT_TMP/ov"
+  printf 'handed off: repair of %s at %s (%s) may be done by someone else until you revoke it, resume the task or push again\n' "$pr" "${head:0:12}" "$branch"
 }
 
 cmd_owner() {
-  local repo="" branch="" head="" since="" gidle=60 gbusy=300 a
-  local use="usage: wt.sh owner <repo> <branch> --head SHA [--since EPOCH] [--grace-idle N] [--grace-busy N]"
+  local repo="" branch="" head="" pr=""
+  local use="usage: wt.sh owner <repo> <branch> --pr URL --head SHA"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --head|--since|--grace-idle|--grace-busy)
-        [ $# -ge 2 ] || die "$1 needs a value; $use" 2
-        case "$1" in
-          --head) head="$2";; --since) since="$2";; --grace-idle) gidle="$2";; --grace-busy) gbusy="$2";;
-        esac
-        shift 2;;
+      --head|--pr) [ $# -ge 2 ] || die "$1 needs a value; $use" 2
+                   if [ "$1" = --head ]; then head="$2"; else pr="$2"; fi; shift 2;;
       -*) die "unknown option: $1" 2;;
       *) if [ -z "$repo" ]; then repo="$1"; elif [ -z "$branch" ]; then branch="$1"; else die "unexpected argument: $1" 2; fi; shift;;
     esac
@@ -819,93 +766,33 @@ cmd_owner() {
   case "$branch" in ''|-*) die "$use" 2;; esac
   case "$head" in *[!0-9a-f]*|'') die "owner needs --head <full commit sha>" 2;; esac
   [ "${#head}" = 40 ] || die "owner needs --head <full commit sha>" 2
-  for a in "$since" "$gidle" "$gbusy"; do case "$a" in *[!0-9]*) die "--since and the grace values are whole seconds" 2;; esac; done
-  [ -n "$gidle" ] && [ -n "$gbusy" ] || die "the grace values are whole seconds" 2
+  [ -n "$pr" ] || die "owner needs --pr <pull request URL>" 2
 
-  local primary f line status wt b owner state live grace left why rc n=0 now evidence="" wl path wb gd tip inprimary
-  primary="$(primary_for "$repo" 2>/dev/null)" || { printf 'unknown: no primary checkout for %s\n' "$repo"; exit 2; }
-  now="$(date +%s)"
-
-  # 1. The branch as this repository holds it, whoever has (or had) it checked
-  # out: a local tip with commits outside the reviewed head is unpublished work.
-  # It can only be compared when the reviewed head is here to compare with.
-  tip="$(g -C "$primary" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null)" || tip=""
-  if [ -n "$tip" ] && [ "$tip" != "$head" ]; then
-    if ! g -C "$primary" cat-file -e "$head^{commit}" 2>/dev/null; then
-      printf 'unknown: the reviewed head %s is not in %s, so the local branch %s cannot be compared with it (fetch it and ask again)\n' "$head" "$primary" "$branch"; exit 2
-    fi
-    if ! g -C "$primary" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then
-      printf 'owned: the local branch %s has commits that are not in the reviewed head\n' "$branch"; exit 1
-    fi
-  fi
-
-  # 2. Every checkout that is on the branch, or was taken off it by a rebase or
-  # bisect still in progress, managed or not. In the primary it is the human's.
-  wl="$(g -C "$primary" worktree list --porcelain 2>/dev/null)" || { printf 'unknown: the worktrees of %s are unreadable\n' "$primary"; exit 2; }
-  path=""
-  while IFS= read -r line; do
-    case "$line" in
-      "worktree "*) path="${line#worktree }"; continue;;
-      "branch refs/heads/"*) wb="${line#branch refs/heads/}"; why="checked out";;
-      detached)
-        gd="$(g -C "$path" rev-parse --absolute-git-dir 2>/dev/null)" \
-          || { printf 'unknown: the checkout %s is unreadable\n' "$path"; exit 2; }
-        wb="$(detached_from "$gd")"; why="in the middle of a rebase or bisect";;
-      *) continue;;
-    esac
-    [ "$wb" = "$branch" ] || continue
-    inprimary=0; [ "$(scratch_canonical "$path" 2>/dev/null)" = "$primary" ] && inprimary=1
-    if [ "$inprimary" = 1 ]; then
-      printf 'owned: %s is %s in the primary checkout %s\n' "$branch" "$why" "$primary"; exit 1
-    fi
-    if [ "$why" != "checked out" ]; then printf 'owned: %s is %s in %s\n' "$branch" "$why" "$path"; exit 1; fi
-    rc=0; why="$(checkout_busy "$path" "$head" "$since")" || rc=$?
-    if [ "$rc" = 0 ]; then printf 'owned: %s\n' "$why"; exit 1; fi
-    if [ "$rc" != 1 ]; then printf 'unknown: %s\n' "${why:-the checkout $path is unreadable}"; exit 2; fi
-  done <<<"$wl"
-
-  # 3 and 4. The records. Everything in the folder that looks like a record must
-  # be one: an entry that cannot be read may be the one that names this branch.
+  local f line status who hh given="" n=0
   for f in "$OWNERS_DIR/$repo"/*.json; do
     [ -e "$f" ] || [ -L "$f" ] || continue
-    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-      printf 'unknown: %s is not a readable ownership record\n' "$(scratch_display_name "$f")"; exit 2
-    fi
-    line="$(scratch_owner_record_parse "$f")"; status="${line%%	*}"; wt="${line#*	}"
-    if [ "$status" = malformed ]; then printf 'unknown: the ownership record %s is malformed\n' "$(scratch_display_name "$f")"; exit 2; fi
-    b="$(scratch_owner_record_get "$f" branch)"
-    [ "$b" = "$branch" ] || continue
+    # A folder entry that is not a readable record could be a claim nobody can see.
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then printf 'unknown: %s is not a readable ownership record\n' "$f"; exit 2; fi
+    line="$(scratch_owner_record_parse "$f")"; status="${line%%	*}"
+    if [ "$status" = malformed ]; then printf 'unknown: ownership record %s is malformed\n' "$f"; exit 2; fi
+    [ "$(scratch_owner_record_get "$f" branch)" = "$branch" ] || continue
     n=$((n + 1))
-    owner="$(scratch_owner_record_get "$f" owner_session)"
-    if [ "$status" = released ]; then evidence="${evidence:+$evidence; }released by ${owner:-its owner}"; continue; fi
-    if [ -d "$wt" ]; then
-      rc=0; why="$(checkout_busy "$wt" "$head" "$since")" || rc=$?
-      if [ "$rc" = 0 ]; then printf 'owned: %s (%s)\n' "$why" "${owner:-owner unknown}"; exit 1; fi
-      if [ "$rc" != 1 ]; then printf 'unknown: %s\n' "${why:-the worktree $wt is unreadable}"; exit 2; fi
+    who="$(scratch_owner_record_get "$f" owner_session)"
+    hh="$(scratch_owner_record_get "$f" handoff_head)"
+    if [ -n "$hh" ] && [ "$hh" = "$head" ] && [ "$(scratch_owner_record_get "$f" handoff_pr)" = "$pr" ] \
+       && [ "$(scratch_owner_record_get "$f" handoff_branch)" = "$branch" ]; then
+      given="${who:-its owner} handed off the repair of this commit ($(scratch_owner_record_get "$f" handoff_at))"
+    elif [ "$status" = released ]; then
+      continue                      # history: its owner let the worktree go and claims nothing
+    elif [ -n "$hh" ]; then
+      printf 'owned: %s handed off another commit or pull request (%s), not this one; the hand-off is stale\n' "${who:-the owner}" "${hh:0:12}"; exit 1
+    else
+      printf 'owned: %s has not handed off the repair of %s\n' "${who:-the owner}" "$branch"; exit 1
     fi
-    state="$(session_state "$owner")"
-    case "$state" in
-      dead)
-        evidence="${evidence:+$evidence; }held by ${owner}, whose session has ended, with nothing unpublished";;
-      live\ *)
-        # A running session keeps the branch for a bounded time after the
-        # review, to pick the repair up itself. Without the review time there
-        # is nothing to measure that from.
-        live="${state#live }"
-        if [ -z "$since" ]; then printf 'owned: the owner session %s is live (%s)\n' "$owner" "$live"; exit 1; fi
-        if [ "$live" = idle ]; then grace="$gidle"; else grace="$gbusy"; fi
-        left=$((since + grace - now))
-        if [ "$left" -gt 0 ]; then
-          printf 'owned: held by the live session %s (%s), which has %ss left to pick the repair up\n' "$owner" "$live" "$left"; exit 1
-        fi
-        evidence="${evidence:+$evidence; }held by the live session ${owner} (${live}), which left the branch untouched for its ${grace}s grace";;
-      absent)
-        printf 'unknown: %s is held by %s, and no session registry shows whether that session is running; its owner releases it with wt.sh finish --release\n' "$branch" "${owner:-an unnamed session}"; exit 2;;
-      *) printf 'unknown: the session registry entry for %s has no usable process id\n' "${owner:-the owner}"; exit 2;;
-    esac
   done
   if [ "$n" = 0 ]; then printf 'unknown: no ownership record names %s in %s\n' "$branch" "$repo"; exit 2; fi
-  printf 'free: %s\n' "$evidence"
+  if [ -z "$given" ]; then printf 'unknown: %s was released without a repair hand-off\n' "$branch"; exit 2; fi
+  printf 'free: %s\n' "$given"
 }
 
 # Single-quote a value for a shell plan.
@@ -921,6 +808,7 @@ case "$cmd" in
   finish) cmd_finish "$@";;
   check)  cmd_check "$@";;
   relocate) cmd_relocate "$@";;
+  handoff) cmd_handoff "$@";;
   owner)  cmd_owner "$@";;
   -h|--help|help|'') usage 0;;
   *) die "unknown command: $cmd" 2;;
