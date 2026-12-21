@@ -211,7 +211,7 @@ scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
   done by someone else (for example the PRRQ fix worker). It is not `finish`:
   the task is not marked complete or released and the worktree stays. What
   you hand off is the one commit you pushed: it is refused when the worktree is
-  not on a branch or its HEAD is not the commit origin has. It does not look
+  not on the task's recorded branch or its HEAD is not the commit origin has. It does not look
   for other work in your worktree, so commit and push everything that belongs
   to the pull request first; anything left uncommitted stays yours, untouched,
   and is not part of the hand-off. It ends when you run `handoff --revoke`, when you resume the task

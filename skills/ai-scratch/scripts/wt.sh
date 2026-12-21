@@ -41,8 +41,8 @@
 #         (pull request, branch, commit, time) into the task's own ownership record
 #         and nothing else: the task is not marked complete or released, and the
 #         worktree stays. Only the record's owner can make or revoke it. It is
-#         refused when the worktree is not on a branch or its HEAD is not exactly
-#         the commit origin has for that branch: what is handed off is one pushed
+#         refused when the worktree is not on the task's recorded branch or its
+#         HEAD is not exactly the commit origin has for that branch: what is handed off is one pushed
 #         commit. It does not look for other work in the worktree. Files that are
 #         not in that commit (uncommitted, untracked, hidden from status) are not
 #         handed off and are not touched: a repairer works in its own checkout
@@ -738,9 +738,11 @@ cmd_handoff() {
   case "$pr" in https://github.com/*/*/pull/*[0-9]) ;; *) die "handoff needs --pr <pull request URL>" 2;; esac
   case "${pr##*/}" in *[!0-9]*) die "handoff needs --pr <pull request URL>" 2;; esac
   scratch_text_is_sane "$pr" || die "the pull request URL contains control characters" 2
-  local wt="$REC_WT" branch head up
+  local wt="$REC_WT" branch recbranch head up
   [ -d "$wt" ] || die "worktree $wt is missing; nothing to hand off"
   branch="$(g -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || die "$wt is not on a branch; finish what is in progress first"
+  recbranch="$(scratch_owner_record_get "$REC" branch)"
+  [ "$branch" = "$recbranch" ] || die "$wt is on $branch, but task $repo/$task is recorded on branch $recbranch: a hand-off covers the task's own branch, and nobody asking about $branch would find it. Push the work on $recbranch, or correct the branch in $REC by hand"
   head="$(g -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || die "cannot read HEAD in $wt"
   up="$(g -C "$wt" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || die "$branch is not on origin as far as this repository knows; push it before handing off"
   [ "$up" = "$head" ] || die "$branch is not what was pushed (HEAD ${head:0:12}, origin ${up:0:12}); push or pull before handing off"

@@ -1170,6 +1170,29 @@ class TestOwner(WtFixture):
                 else:
                     self.assertEqual((path / tracked).read_text(), "edited behind the index\n")
 
+    def test_handoff_from_another_branch_than_the_tasks_is_refused(self):
+        """A renamed or switched branch is not the one the record names, so nobody
+        asking about it would find the hand-off: refuse instead of reporting one."""
+        for how in ("renamed", "switched"):
+            with self.subTest(how=how):
+                task = "t-" + how
+                path, _, old = self.pushed(task)
+                new = old + "-2"
+                if how == "renamed":
+                    git(path, "branch", "-m", new)
+                else:
+                    git(path, "switch", "-q", "-c", new)
+                git(path, "push", "-q", "-u", "origin", "HEAD")
+                head = git(path, "rev-parse", "HEAD")
+                before = self.record(task)
+                r = self.handoff(task)
+                self.assertRefused(r, before=before, task=task)
+                self.assertNotIn("handed off", r.stdout)
+                self.assertIn("recorded on branch " + old, r.stderr)
+                self.assertNotIn("handoff_head", json.loads(self.record(task)))
+                self.assertState(self.owner(new, head), 2, "unknown:")
+                self.assertState(self.owner(old, head), 1, "has not handed off")
+
     def test_handoff_of_an_unpushed_commit_is_refused(self):
         path, head, branch = self.pushed()
         self.commit_in(path, "h")
