@@ -6,7 +6,7 @@
 #   wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--owner ID] [--no-fetch]
 #   wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
 #   wt.sh relocate <repo> [--dry-run]
-#   wt.sh owner  <repo> <branch> --head SHA [--since EPOCH] [--grace-idle N] [--grace-busy N]
+#   wt.sh owner  <repo> <branch> --head SHA [--since EPOCH] [--grace-idle N] [--grace-busy N] [--grace-absent N]
 #
 # start   creates (or, for the same owner, resumes) ~/devel/worktrees/portaj/<repo>/<task>
 #         from the canonical primary ~/devel/portaj/<repo> without touching the branch
@@ -698,11 +698,22 @@ cmd_relocate() {
 }
 
 # --- owner: is this branch someone's active work? (read-only) ---
-# The status of a live session whose id starts with <id>, or nothing. A session is
-# live when a registry file names it and that file's process is running.
-session_status() {  # <session id or prefix>
-  local id="$1" dirs d f sid pid st
-  [ -n "$id" ] || return 0
+# One rule runs through all of it: `free` needs affirmative evidence that nothing
+# competes with a repair. Evidence that is missing or unreadable is never read as
+# "nobody is there".
+
+# What the session registries say about the session named in an ownership
+# record's owner string. Prints one line:
+#   live <status>  a registry file names the session and its process is running
+#   dead           registry files name the session and none of their processes runs
+#   absent         no registry file names it: ended and cleaned up, or a tool that
+#                  keeps no registry. Not evidence that nobody is working.
+# The owner string may be a bare session id or carry one anywhere in it; a
+# shortened id (8 or more characters) matches the registry id it begins.
+session_state() {  # <owner string>
+  local owner="$1" dirs d f sid pid st t ids seen=0
+  ids="$(printf '%s' "$owner" | grep -oE '[0-9A-Fa-f][0-9A-Fa-f-]{7,}' || true)"
+  [ -n "$ids" ] || { printf 'absent\n'; return 0; }
   dirs="${WT_SESSION_DIRS:-}"
   if [ -z "$dirs" ]; then for d in "$HOME"/.claude*/sessions; do [ -d "$d" ] && dirs="$dirs${dirs:+:}$d"; done; fi
   local IFS=:
@@ -710,29 +721,41 @@ session_status() {  # <session id or prefix>
     for f in "$d"/*.json; do
       [ -f "$f" ] || continue
       sid="$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n1)"
-      case "$sid" in "$id"*) :;; *) continue;; esac
+      [ -n "$sid" ] || continue
+      st=""
+      while IFS= read -r t; do
+        case "$sid" in "$t"*) st=match; break;; esac
+      done <<<"$ids"
+      [ -n "$st" ] || continue
+      seen=1
       pid="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n1)"
-      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
-      st="$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n1)"
-      printf '%s\n' "${st:-running}"; return 0
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        st="$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n1)"
+        printf 'live %s\n' "${st:-running}"; return 0
+      fi
     done
   done
-  return 0
+  if [ "$seen" = 1 ]; then printf 'dead\n'; else printf 'absent\n'; fi
 }
 
-# Does a checkout of the branch hold work a repair would compete with? Prints the
-# reason and returns 0 when it does, returns 1 when it is clean and inside <head>,
-# 2 when it cannot be read.
+# Does a checkout hold work a repair of <branch> would compete with? Prints the
+# reason and returns 0 when it does, 1 when it is clean and inside <head>, 2 when
+# it cannot be read. Untracked files count whatever the checkout's own git
+# configuration hides, and so does an unfinished rebase, merge, cherry-pick,
+# revert or bisect.
 checkout_busy() {  # <dir> <head> <since>
   local dir="$1" head="$2" since="$3" st wh gd f m
-  st="$(g -C "$dir" status --porcelain 2>/dev/null)" || return 2
+  st="$(g -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)" || return 2
   if [ -n "$st" ]; then printf 'uncommitted work in %s' "$dir"; return 0; fi
+  gd="$(g -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
+  for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    if [ -e "$gd/$f" ]; then printf 'an unfinished git operation (%s) in %s' "$f" "$dir"; return 0; fi
+  done
   wh="$(g -C "$dir" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
   if [ "$wh" != "$head" ] && ! g -C "$dir" merge-base --is-ancestor "$wh" "$head" 2>/dev/null; then
     printf 'commits in %s that are not in the reviewed head' "$dir"; return 0
   fi
   if [ -n "$since" ]; then
-    gd="$(g -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
     for f in "$gd/index" "$gd/HEAD" "$gd/logs/HEAD"; do
       [ -e "$f" ] || continue
       # GNU stat first: there `-f` means "file system" and prints something else.
@@ -745,44 +768,71 @@ checkout_busy() {  # <dir> <head> <since>
 }
 
 cmd_owner() {
-  local repo="" branch="" head="" since="" gidle=60 gbusy=300 a
+  local repo="" branch="" head="" since="" gidle=60 gbusy=300 gabsent=900 a
+  local use="usage: wt.sh owner <repo> <branch> --head SHA [--since EPOCH] [--grace-idle N] [--grace-busy N] [--grace-absent N]"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --head) head="${2:-}"; shift 2;;
-      --since) since="${2:-}"; shift 2;;
-      --grace-idle) gidle="${2:-}"; shift 2;;
-      --grace-busy) gbusy="${2:-}"; shift 2;;
+      --head|--since|--grace-idle|--grace-busy|--grace-absent)
+        [ $# -ge 2 ] || die "$1 needs a value; $use" 2
+        case "$1" in
+          --head) head="$2";; --since) since="$2";; --grace-idle) gidle="$2";;
+          --grace-busy) gbusy="$2";; --grace-absent) gabsent="$2";;
+        esac
+        shift 2;;
       -*) die "unknown option: $1" 2;;
       *) if [ -z "$repo" ]; then repo="$1"; elif [ -z "$branch" ]; then branch="$1"; else die "unexpected argument: $1" 2; fi; shift;;
     esac
   done
-  name_ok "$repo" || die "usage: wt.sh owner <repo> <branch> --head SHA [--since EPOCH]" 2
-  case "$branch" in ''|-*) die "usage: wt.sh owner <repo> <branch> --head SHA [--since EPOCH]" 2;; esac
+  name_ok "$repo" || die "$use" 2
+  case "$branch" in ''|-*) die "$use" 2;; esac
   case "$head" in *[!0-9a-f]*|'') die "owner needs --head <full commit sha>" 2;; esac
   [ "${#head}" = 40 ] || die "owner needs --head <full commit sha>" 2
-  for a in "$since" "$gidle" "$gbusy"; do case "$a" in *[!0-9]*) die "--since and the grace values are whole seconds" 2;; esac; done
-  [ -n "$gidle" ] && [ -n "$gbusy" ] || die "the grace values are whole seconds" 2
+  for a in "$since" "$gidle" "$gbusy" "$gabsent"; do case "$a" in *[!0-9]*) die "--since and the grace values are whole seconds" 2;; esac; done
+  [ -n "$gidle" ] && [ -n "$gbusy" ] && [ -n "$gabsent" ] || die "the grace values are whole seconds" 2
 
-  local primary f line status wt b owner sid live grace left why rc n=0 now evidence="" wl path wb
+  local primary f line status wt b owner state live grace left why rc n=0 now evidence="" wl path wb gd tip
   primary="$(primary_for "$repo" 2>/dev/null)" || { printf 'unknown: no primary checkout for %s\n' "$repo"; exit 2; }
   now="$(date +%s)"
 
-  # Every checkout of the branch, managed or not. In the primary it is the human's.
+  # The branch as this repository holds it, whoever has (or had) it checked out:
+  # a local tip with commits outside the reviewed head is unpublished work. It
+  # can only be compared when the reviewed head is here to compare with.
+  tip="$(g -C "$primary" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null)" || tip=""
+  if [ -n "$tip" ] && [ "$tip" != "$head" ]; then
+    if ! g -C "$primary" cat-file -e "$head^{commit}" 2>/dev/null; then
+      printf 'unknown: the reviewed head %s is not in %s, so the local branch %s cannot be compared with it (fetch it and ask again)\n' "$head" "$primary" "$branch"; exit 2
+    fi
+    if ! g -C "$primary" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then
+      printf 'owned: the local branch %s has commits that are not in the reviewed head\n' "$branch"; exit 1
+    fi
+  fi
+
+  # Every checkout that has the branch, managed or not, including one in the
+  # middle of rebasing it (its HEAD is detached then). In the primary it is the
+  # human's.
   wl="$(g -C "$primary" worktree list --porcelain 2>/dev/null)" || { printf 'unknown: the worktrees of %s are unreadable\n' "$primary"; exit 2; }
   path=""
   while IFS= read -r line; do
     case "$line" in
-      "worktree "*) path="${line#worktree }";;
-      "branch refs/heads/"*)
-        wb="${line#branch refs/heads/}"
-        [ "$wb" = "$branch" ] || continue
-        if [ "$(scratch_canonical "$path" 2>/dev/null)" = "$primary" ]; then
-          printf 'owned: %s is checked out in the primary checkout %s\n' "$branch" "$primary"; exit 1
-        fi
-        rc=0; why="$(checkout_busy "$path" "$head" "$since")" || rc=$?
-        if [ "$rc" = 0 ]; then printf 'owned: %s\n' "$why"; exit 1; fi
-        if [ "$rc" = 2 ]; then printf 'unknown: the checkout %s is unreadable\n' "$path"; exit 2; fi;;
+      "worktree "*) path="${line#worktree }"; continue;;
+      "branch refs/heads/"*) wb="${line#branch refs/heads/}";;
+      detached)
+        wb=""
+        gd="$(g -C "$path" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+        for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
+          [ -n "$gd" ] && [ -f "$f" ] && wb="$(sed -n '1s|^refs/heads/||p' "$f" 2>/dev/null)"
+        done
+        if [ "$wb" = "$branch" ]; then printf 'owned: %s is being rebased in %s\n' "$branch" "$path"; exit 1; fi
+        continue;;
+      *) continue;;
     esac
+    [ "$wb" = "$branch" ] || continue
+    if [ "$(scratch_canonical "$path" 2>/dev/null)" = "$primary" ]; then
+      printf 'owned: %s is checked out in the primary checkout %s\n' "$branch" "$primary"; exit 1
+    fi
+    rc=0; why="$(checkout_busy "$path" "$head" "$since")" || rc=$?
+    if [ "$rc" = 0 ]; then printf 'owned: %s\n' "$why"; exit 1; fi
+    if [ "$rc" = 2 ]; then printf 'unknown: the checkout %s is unreadable\n' "$path"; exit 2; fi
   done <<<"$wl"
 
   # The records that name the branch.
@@ -800,19 +850,33 @@ cmd_owner() {
       if [ "$rc" = 0 ]; then printf 'owned: %s (%s)\n' "$why" "${owner:-owner unknown}"; exit 1; fi
       if [ "$rc" = 2 ]; then printf 'unknown: the worktree %s is unreadable\n' "$wt"; exit 2; fi
     fi
-    sid="$(printf '%s' "$owner" | sed -n 's/.*(\([0-9a-f][0-9a-f-]\{7,35\}\)).*/\1/p')"
-    live="$(session_status "$sid")"
-    if [ -n "$live" ]; then
-      if [ -z "$since" ]; then printf 'owned: the owner session %s is live (%s)\n' "$owner" "$live"; exit 1; fi
-      if [ "$live" = idle ]; then grace="$gidle"; else grace="$gbusy"; fi
-      left=$((since + grace - now))
-      if [ "$left" -gt 0 ]; then
-        printf 'owned: the owner session %s is live (%s) and has %ss left to pick the repair up\n' "$owner" "$live" "$left"; exit 1
-      fi
-      evidence="${evidence:+$evidence; }held by the live session ${owner} (${live}), which left the branch untouched for its ${grace}s grace"
-    else
-      evidence="${evidence:+$evidence; }held by ${owner:-an unknown session}, which is not running, with nothing unpublished"
-    fi
+    state="$(session_state "$owner")"
+    case "$state" in
+      dead)
+        evidence="${evidence:+$evidence; }held by ${owner}, whose session has ended, with nothing unpublished";;
+      live\ *|absent)
+        # A session that is running, or that cannot be shown to have ended, keeps
+        # the branch for a bounded time after the review; after that an untouched
+        # branch with nothing unpublished counts as abandoned. Without the
+        # review time there is nothing to measure that from.
+        live="${state#live }"
+        if [ "$state" = absent ]; then
+          grace="$gabsent"; why="held by ${owner:-an unnamed session}, which no session registry shows as running or ended"
+        else
+          if [ "$live" = idle ]; then grace="$gidle"; else grace="$gbusy"; fi
+          why="held by the live session ${owner} (${live})"
+        fi
+        if [ -z "$since" ]; then
+          if [ "$state" = absent ]; then printf 'unknown: %s and no review time was given\n' "$why"; exit 2; fi
+          printf 'owned: the owner session %s is live (%s)\n' "$owner" "$live"; exit 1
+        fi
+        left=$((since + grace - now))
+        if [ "$left" -gt 0 ]; then
+          printf 'owned: %s, which has %ss left to pick the repair up\n' "$why" "$left"; exit 1
+        fi
+        evidence="${evidence:+$evidence; }$why, which left the branch untouched for its ${grace}s grace";;
+      *) printf 'unknown: the session state of %s is unreadable\n' "${owner:-the owner}"; exit 2;;
+    esac
   done
   if [ "$n" = 0 ]; then printf 'unknown: no ownership record names %s in %s\n' "$branch" "$repo"; exit 2; fi
   printf 'free: %s\n' "$evidence"

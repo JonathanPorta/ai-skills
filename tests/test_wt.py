@@ -1007,15 +1007,119 @@ class TestOwner(WtFixture):
         self.commit_in(other, "later")
         git(other, "push", "-q", "origin", "HEAD")
         git(self.primary, "fetch", "-q", "origin")
+        self.session("busy", pid=2 ** 22 + 12345)   # the owner's session has ended
         r = self.owner(branch, git(other, "rev-parse", "HEAD"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_a_clean_worktree_of_a_session_that_is_not_running_is_free(self):
+    def test_a_clean_worktree_of_a_session_that_has_ended_is_free(self):
         _, head, branch = self.pushed()
         self.session("busy", pid=2 ** 22 + 12345)   # registry entry, no such process
         r = self.owner(branch, head)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("not running", r.stdout)
+        self.assertIn("has ended", r.stdout)
+
+    def test_a_session_no_registry_knows_is_not_taken_for_ended(self):
+        import time
+        path, head, branch = self.pushed()      # no registry file at all
+        now = int(time.time())
+        self.backdate(path, now - 5000)
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no review time", r.stdout)
+        r = self.owner(branch, head, "--since", str(now - 120))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no session registry", r.stdout)
+        r = self.owner(branch, head, "--since", str(now - 1000))     # past the 900s bound
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.owner(branch, head, "--since", str(now - 120), "--grace-absent", "60")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def live_within_grace(self, owner: str) -> None:
+        import time
+        path, _ = self.start("task1", owner=owner)
+        self.commit_in(path)
+        git(path, "push", "-q", "-u", "origin", "HEAD")
+        head, branch = git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        now = int(time.time())
+        self.backdate(path, now - 1000)
+        self.session("idle")
+        r = self.owner(branch, head, "--since", str(now - 5))
+        self.assertEqual(r.returncode, 1, f"{owner!r}: {r.stdout}{r.stderr}")
+        self.assertIn("live session", r.stdout)
+        self.assertIn("(idle)", r.stdout)
+
+    def test_a_bare_session_id_is_recognized(self):
+        self.live_within_grace(self.SID)
+
+    def test_a_session_id_in_other_decoration_is_recognized(self):
+        self.live_within_grace(f"impl-01 [{self.SID}]")
+
+    def test_a_shortened_session_id_is_recognized(self):
+        self.live_within_grace(f"impl-01 ({self.SID[:8]})")
+
+    def test_an_untracked_file_counts_when_the_checkout_hides_untracked_files(self):
+        path, head, branch = self.pushed()
+        git(path, "config", "status.showUntrackedFiles", "no")
+        (path / "wip").write_text("x\n")
+        self.session("busy", pid=2 ** 22 + 12345)
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("uncommitted work", r.stdout)
+
+    def test_an_unpublished_commit_counts_when_the_checkout_is_gone(self):
+        path, head, branch = self.pushed()
+        self.commit_in(path, "h")                      # local only
+        git(self.primary, "worktree", "remove", "--force", str(path))
+        self.session("busy", pid=2 ** 22 + 12345)
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("local branch", r.stdout)
+
+    def test_a_gone_checkout_with_nothing_unpublished_follows_the_session_rules(self):
+        path, head, branch = self.pushed()
+        git(self.primary, "worktree", "remove", "--force", str(path))
+        self.session("busy", pid=2 ** 22 + 12345)
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_local_branch_that_cannot_be_compared_is_unknown(self):
+        path, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        r = self.owner(branch, "0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot be compared", r.stdout)
+
+    def test_a_branch_in_the_middle_of_a_rebase_is_owned(self):
+        path, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        # A rebase stopped at an edit: HEAD is detached, the branch name lives in rebase-merge.
+        subprocess.run(["git", "-C", str(path), "-c", "sequence.editor=sed -i.bak 's/^pick/edit/'",
+                        "rebase", "-i", "HEAD~1"], check=True, capture_output=True)
+        self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("being rebased", r.stdout)
+
+    def test_an_unfinished_merge_is_owned(self):
+        path, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        import time
+        now = int(time.time())
+        self.backdate(path, now - 1000)
+        self.assertEqual(self.owner(branch, head, "--since", str(now - 500)).returncode, 0)   # control
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        (gd / "MERGE_HEAD").write_text(head + "\n")
+        r = self.owner(branch, head, "--since", str(now - 500))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unfinished git operation", r.stdout)
+
+    def test_an_option_without_its_value_is_a_usage_error_not_a_hang(self):
+        _, head, branch = self.pushed()
+        for opt in ("--head", "--since", "--grace-idle", "--grace-busy", "--grace-absent"):
+            args = ["owner", "demo", branch] + ([] if opt == "--head" else ["--head", head]) + [opt]
+            r = self.wt(*args)     # a hang ends in the fixture's timeout
+            self.assertEqual(r.returncode, 2, f"{opt}: {r.stdout}{r.stderr}")
+            self.assertIn("needs a value", r.stderr)
 
     def backdate(self, path: Path, when: int) -> None:
         """Make the worktree's git files older than <when>, as if nothing touched it since."""
@@ -1032,7 +1136,8 @@ class TestOwner(WtFixture):
         self.session("idle")
         r = self.owner(branch, head, "--since", str(now - 5))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("is live (idle)", r.stdout)
+        self.assertIn("live session", r.stdout)
+        self.assertIn("(idle)", r.stdout)
         r = self.owner(branch, head, "--since", str(now - 5), "--grace-idle", "1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("left the branch untouched", r.stdout)
@@ -1054,7 +1159,8 @@ class TestOwner(WtFixture):
         self.session("busy")
         r = self.owner(branch, head, "--since", since)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("is live (busy)", r.stdout)
+        self.assertIn("live session", r.stdout)
+        self.assertIn("(busy)", r.stdout)
         self.session("idle")
         r = self.owner(branch, head, "--since", since)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

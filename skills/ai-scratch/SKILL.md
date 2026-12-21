@@ -203,15 +203,27 @@ scripts/wt.sh owner  <repo> <branch> --head SHA [--since EPOCH]   # read-only
 
 - `owner` answers one question for a caller that wants to repair a pull request
   branch without competing with its author: is the branch someone's active work?
-  Exit 0 `free:` (every record for the branch is released, or its holder has
-  nothing unpublished and is not working on it), 1 `owned:` (checked out in the
-  primary; a checkout with uncommitted work, commits outside `--head`, or git
-  activity since `--since`; or a live owner session still inside its grace), 2
-  `unknown:` (no record, or unreadable evidence; not free). It writes nothing.
+  It writes nothing, and `free:` needs affirmative evidence; anything missing or
+  unreadable is `unknown:`, never free.
+  - Exit 1 `owned:` when the branch is checked out in the primary; the local
+    branch has commits outside `--head`; a checkout of it has uncommitted or
+    untracked work, an unfinished rebase, merge, cherry-pick, revert or bisect,
+    commits outside `--head`, or git activity since `--since`; or the session
+    that holds it is still inside its grace.
+  - A session holding an unreleased record is read from the session registries:
+    *live* gets `--grace-idle` (60s) or `--grace-busy` (300s) from `--since` to
+    pick the repair up; *ended* (its registry file's process is gone) gets none;
+    one *no registry knows* (cleaned up, or a tool without a registry) is not
+    taken for ended and gets `--grace-absent` (900s). After the grace an
+    untouched branch with nothing unpublished is free. Without `--since` a live
+    session is `owned:` and an unknown one `unknown:`.
+  - Exit 2 `unknown:` when no record names the branch, a record is malformed, a
+    checkout is unreadable, or `--head` is not in the repository to compare with.
+  - Exit 0 `free:` otherwise: every record for the branch is released, or passed
+    the checks above.
   The PRRQ fix worker uses it as its ownership command. To hand a pull request
   over at once, release the task (`finish --release`); to keep a repair, work in
   the worktree or hold the repair claim (`prrq fix claim`).
-
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical
   primary `~/devel/portaj/<repo>` (`git worktree add`, after a fetch) and writes
   `~/devel/worktrees/.owners/<repo>/<task>.json`. It never switches the primary's
