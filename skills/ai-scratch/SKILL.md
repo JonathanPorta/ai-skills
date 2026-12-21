@@ -198,7 +198,19 @@ scripts/wt.sh start <repo> <task> [--branch B] [--base REF] [--purpose TEXT]
 scripts/wt.sh list [<repo>]
 scripts/wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--no-fetch]
 scripts/wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
+scripts/wt.sh owner  <repo> <branch> --head SHA [--since EPOCH]   # read-only
 ```
+
+- `owner` answers one question for a caller that wants to repair a pull request
+  branch without competing with its author: is the branch someone's active work?
+  Exit 0 `free:` (every record for the branch is released, or its holder has
+  nothing unpublished and is not working on it), 1 `owned:` (checked out in the
+  primary; a checkout with uncommitted work, commits outside `--head`, or git
+  activity since `--since`; or a live owner session still inside its grace), 2
+  `unknown:` (no record, or unreadable evidence; not free). It writes nothing.
+  The PRRQ fix worker uses it as its ownership command. To hand a pull request
+  over at once, release the task (`finish --release`); to keep a repair, work in
+  the worktree or hold the repair claim (`prrq fix claim`).
 
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical
   primary `~/devel/portaj/<repo>` (`git worktree add`, after a fetch) and writes

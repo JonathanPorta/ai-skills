@@ -941,5 +941,150 @@ class TestWorkspaces(WtFixture):
         self.assertNotEqual(self.wt("relocate", WT_WORKSPACES="demo").returncode, 0)
 
 
+class TestOwner(WtFixture):
+    """wt.sh owner: is a branch someone's active work? Read-only; 0 free, 1 owned, 2 unknown."""
+
+    SID = "0a1b2c3d-1111-2222-3333-444455556666"
+    OWNER = f"impl-01 ({SID})"
+
+    def owner(self, branch: str, head: str, *extra: str, **env: str):
+        return self.wt("owner", "demo", branch, "--head", head, *extra,
+                       WT_SESSION_DIRS=str(self.tmp / "sessions"), **env)
+
+    def session(self, status: str, pid: int | None = None) -> None:
+        d = self.tmp / "sessions"
+        d.mkdir(exist_ok=True)
+        (d / "1.json").write_text(
+            '{"pid":%d,"sessionId":"%s","cwd":"/x","status":"%s"}\n' % (pid or os.getpid(), self.SID, status))
+
+    def pushed(self, task: str = "task1"):
+        """A task worktree whose one commit is pushed: the reviewed head."""
+        path, _ = self.start(task, owner=self.OWNER)
+        self.commit_in(path)
+        git(path, "push", "-q", "-u", "origin", "HEAD")
+        return path, git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+
+    def test_no_record_for_the_branch_is_unknown(self):
+        head = git(self.primary, "rev-parse", "HEAD")
+        r = self.owner("jp/f/nobody", head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("unknown: no ownership record", r.stdout)
+
+    def test_a_released_record_is_free(self):
+        path, head, branch = self.pushed()
+        self.land(path)
+        self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
+        self.session("busy")
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("free: released", r.stdout)
+
+    def test_the_branch_checked_out_in_the_primary_is_owned(self):
+        head = git(self.primary, "rev-parse", "HEAD")
+        r = self.owner("human-branch", head)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("checked out in the primary", r.stdout)
+
+    def test_uncommitted_work_is_owned_even_when_the_session_is_gone(self):
+        path, head, branch = self.pushed()
+        (path / "wip").write_text("x\n")
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("uncommitted work", r.stdout)
+
+    def test_an_unpublished_commit_is_owned(self):
+        path, head, branch = self.pushed()
+        self.commit_in(path, "h")
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not in the reviewed head", r.stdout)
+
+    def test_a_checkout_behind_the_reviewed_head_holds_nothing(self):
+        path, head, branch = self.pushed()
+        other = self.tmp / "other"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True)
+        git(other, "checkout", "-q", branch)
+        self.commit_in(other, "later")
+        git(other, "push", "-q", "origin", "HEAD")
+        git(self.primary, "fetch", "-q", "origin")
+        r = self.owner(branch, git(other, "rev-parse", "HEAD"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_clean_worktree_of_a_session_that_is_not_running_is_free(self):
+        _, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)   # registry entry, no such process
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not running", r.stdout)
+
+    def backdate(self, path: Path, when: int) -> None:
+        """Make the worktree's git files older than <when>, as if nothing touched it since."""
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        for f in ("index", "HEAD", "logs/HEAD"):
+            if (gd / f).exists():
+                os.utime(gd / f, (when, when))
+
+    def test_a_live_session_keeps_the_branch_inside_its_grace(self):
+        import time
+        path, head, branch = self.pushed()
+        now = int(time.time())
+        self.backdate(path, now - 1000)
+        self.session("idle")
+        r = self.owner(branch, head, "--since", str(now - 5))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("is live (idle)", r.stdout)
+        r = self.owner(branch, head, "--since", str(now - 5), "--grace-idle", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("left the branch untouched", r.stdout)
+
+    def test_git_activity_after_the_review_keeps_the_branch_owned_past_any_grace(self):
+        import time
+        _, head, branch = self.pushed()          # the commit is the activity
+        self.session("idle")
+        r = self.owner(branch, head, "--since", str(int(time.time()) - 100000), "--grace-idle", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("git activity", r.stdout)
+
+    def test_a_busy_session_inside_its_longer_grace_is_owned_and_an_idle_one_past_its_shorter_grace_is_free(self):
+        import time
+        path, head, branch = self.pushed()
+        now = int(time.time())
+        self.backdate(path, now - 1000)
+        since = str(now - 120)
+        self.session("busy")
+        r = self.owner(branch, head, "--since", since)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("is live (busy)", r.stdout)
+        self.session("idle")
+        r = self.owner(branch, head, "--since", since)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_live_session_without_a_review_time_is_owned(self):
+        _, head, branch = self.pushed()
+        self.session("idle")
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_a_malformed_record_is_unknown(self):
+        _, head, branch = self.pushed()
+        (self.owners / "demo" / "broken.json").write_text("{ not json\n")
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_usage_errors_are_not_mistaken_for_owned(self):
+        _, head, branch = self.pushed()
+        self.assertEqual(self.wt("owner", "demo", branch).returncode, 2)
+        self.assertEqual(self.wt("owner", "demo", branch, "--head", "abc").returncode, 2)
+        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--head", head).returncode, 2)
+
+    def test_owner_writes_nothing(self):
+        path, head, branch = self.pushed()
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        before = (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns)
+        r = self.owner(branch, head, "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(before, (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns))
+
+
 if __name__ == "__main__":
     unittest.main()
