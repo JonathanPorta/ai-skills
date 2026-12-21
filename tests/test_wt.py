@@ -1018,21 +1018,35 @@ class TestOwner(WtFixture):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("has ended", r.stdout)
 
-    def test_a_session_no_registry_knows_is_not_taken_for_ended(self):
+    def test_a_session_no_registry_knows_is_never_free(self):
         import time
         path, head, branch = self.pushed()      # no registry file at all
         now = int(time.time())
-        self.backdate(path, now - 5000)
+        self.backdate(path, now - 500000)
+        for extra in ((), ("--since", str(now - 120)), ("--since", str(now - 400000))):
+            r = self.owner(branch, head, *extra)
+            self.assertEqual(r.returncode, 2, f"{extra}: {r.stdout}{r.stderr}")
+            self.assertIn("no session registry shows", r.stdout)
+
+    def test_a_registry_entry_without_a_process_id_is_not_taken_for_ended(self):
+        _, head, branch = self.pushed()
+        d = self.tmp / "sessions"
+        d.mkdir(exist_ok=True)
+        for body in ('{"sessionId":"%s","status":"idle"}', '{"pid":null,"sessionId":"%s"}', '{"pid":0,"sessionId":"%s"}'):
+            (d / "1.json").write_text(body % self.SID + "\n")
+            for extra in ((), ("--since", "1")):
+                r = self.owner(branch, head, *extra)
+                self.assertNotEqual(r.returncode, 0, f"{body} {extra}: {r.stdout}{r.stderr}")
+        # ... and one live entry among them still wins.
+        (d / "2.json").write_text('{"pid":%d,"sessionId":"%s","status":"idle"}\n' % (os.getpid(), self.SID))
         r = self.owner(branch, head)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("no review time", r.stdout)
-        r = self.owner(branch, head, "--since", str(now - 120))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("no session registry", r.stdout)
-        r = self.owner(branch, head, "--since", str(now - 1000))     # past the 900s bound
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.owner(branch, head, "--since", str(now - 120), "--grace-absent", "60")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_process_that_exists_but_cannot_be_signalled_is_live(self):
+        _, head, branch = self.pushed()
+        self.session("idle", pid=1)             # init: another user's process unless we are root
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
     def live_within_grace(self, owner: str) -> None:
         import time
@@ -1098,7 +1112,88 @@ class TestOwner(WtFixture):
         self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
         r = self.owner(branch, head, "--since", "1")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("being rebased", r.stdout)
+        self.assertIn("rebase or bisect", r.stdout)
+
+    def bisecting(self, repo_dir: Path) -> None:
+        """Three more commits, then a bisect that leaves HEAD detached in the middle."""
+        for name in ("b1", "b2", "b3"):
+            self.commit_in(repo_dir, name)
+        subprocess.run(["git", "-C", str(repo_dir), "bisect", "start", "HEAD", "HEAD~3"],
+                       check=True, capture_output=True)
+        self.assertEqual(git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
+
+    def test_a_branch_being_bisected_in_a_task_worktree_is_owned(self):
+        path, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        self.bisecting(path)
+        r = self.owner(branch, git(path, "rev-parse", branch), "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_a_branch_being_bisected_in_the_primary_is_owned(self):
+        path, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        git(self.primary, "worktree", "remove", "--force", str(path))
+        git(self.primary, "checkout", "-q", branch)
+        self.bisecting(self.primary)
+        r = self.owner(branch, git(self.primary, "rev-parse", branch), "--since", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("primary", r.stdout)
+
+    def test_a_submodule_change_counts_when_the_checkout_ignores_submodules(self):
+        import time
+        sub = self.tmp / "subsrc"
+        subprocess.run(["git", "init", "-q", str(sub)], check=True)
+        (sub / "f").write_text("1\n")
+        git(sub, "add", "-A"); git(sub, "commit", "-q", "-m", "sub")
+        path, _ = self.start("task1", owner=self.OWNER)
+        subprocess.run(["git", "-C", str(path), "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub"],
+                       check=True, capture_output=True)
+        git(path, "commit", "-q", "-m", "add sub")
+        git(path, "push", "-q", "-u", "origin", "HEAD")
+        head, branch = git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        now = int(time.time())
+        self.backdate(path, now - 1000)
+        self.session("busy", pid=2 ** 22 + 12345)
+        self.assertEqual(self.owner(branch, head, "--since", str(now - 500)).returncode, 0)   # control
+        (path / "sub" / "f").write_text("changed\n")
+        git(path, "config", "diff.ignoreSubmodules", "all")
+        self.assertEqual(git(path, "status", "--porcelain"), "")       # hidden from a plain status
+        r = self.owner(branch, head, "--since", str(now - 500))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("uncommitted work", r.stdout)
+
+    def test_a_file_withheld_from_status_is_not_free(self):
+        import time
+        path, head, branch = self.pushed()
+        now = int(time.time())
+        self.session("busy", pid=2 ** 22 + 12345)
+        tracked = git(path, "ls-files").splitlines()[0]
+        git(path, "update-index", "--assume-unchanged", tracked)
+        (path / tracked).write_text("edited behind git's back\n")
+        self.assertEqual(git(path, "status", "--porcelain"), "")
+        self.backdate(path, now - 1000)
+        r = self.owner(branch, head, "--since", str(now - 500))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("withheld", r.stdout)
+
+    def test_an_entry_in_the_record_folder_that_is_not_a_readable_record_is_unknown(self):
+        _, head, branch = self.pushed()
+        self.session("busy", pid=2 ** 22 + 12345)
+        self.assertEqual(self.owner(branch, head).returncode, 0)        # control
+        bad = self.owners / "demo" / "bad.json"
+        bad.mkdir()
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        bad.rmdir()
+        bad.symlink_to(self.tmp / "nowhere.json")                      # dangling link
+        r = self.owner(branch, head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        bad.unlink()
+        if os.geteuid() != 0:
+            bad.write_text("{}\n"); bad.chmod(0)
+            r = self.owner(branch, head)
+            bad.chmod(0o600)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
     def test_an_unfinished_merge_is_owned(self):
         path, head, branch = self.pushed()
@@ -1115,7 +1210,7 @@ class TestOwner(WtFixture):
 
     def test_an_option_without_its_value_is_a_usage_error_not_a_hang(self):
         _, head, branch = self.pushed()
-        for opt in ("--head", "--since", "--grace-idle", "--grace-busy", "--grace-absent"):
+        for opt in ("--head", "--since", "--grace-idle", "--grace-busy"):
             args = ["owner", "demo", branch] + ([] if opt == "--head" else ["--head", head]) + [opt]
             r = self.wt(*args)     # a hang ends in the fixture's timeout
             self.assertEqual(r.returncode, 2, f"{opt}: {r.stdout}{r.stderr}")
