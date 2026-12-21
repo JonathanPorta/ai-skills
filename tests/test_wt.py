@@ -1130,14 +1130,45 @@ class TestOwner(WtFixture):
         self.assertRefused(r, before=before)
         self.assertState(self.owner(branch, head), 0, "free:")
 
-    def test_handoff_with_uncommitted_changes_is_refused(self):
+    def test_handoff_hands_off_the_pushed_commit_and_leaves_other_work_alone(self):
+        """The hand-off is one pushed commit. It does not inspect the worktree, so
+        work that is not in that commit is neither handed off nor touched."""
         path, head, branch = self.pushed()
-        (path / "wip").write_text("x\n")
-        before = self.record()
+        tracked = git(path, "ls-files").splitlines()[0]
+        (path / "untracked-wip").write_text("mine\n")                 # visible to a plain status
+        (path / tracked).write_text("edited, uncommitted\n")          # visible to a plain status
         r = self.handoff()
-        self.assertRefused(r, before=before)
-        self.assertIn("uncommitted", r.stderr)
-        self.assertState(self.owner(branch, head), 1, "has not handed off")
+        self.assertState(r, 0, "handed off")
+        self.assertEqual(self.rec()["handoff_head"], head)             # the pushed commit, nothing else
+        self.assertEqual((path / "untracked-wip").read_text(), "mine\n")
+        self.assertEqual((path / tracked).read_text(), "edited, uncommitted\n")
+        self.assertEqual(git(path, "rev-parse", "HEAD"), head)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_handoff_does_not_depend_on_what_status_can_see(self):
+        """Hidden work (untracked files switched off, assume-unchanged, skip-worktree)
+        gets the same answer as visible work: the pushed commit is handed off, the
+        files stay where they are."""
+        for hide in ("untracked", "assume-unchanged", "skip-worktree"):
+            with self.subTest(hide=hide):
+                task = "t-" + hide
+                path, head, branch = self.pushed(task)
+                tracked = git(path, "ls-files").splitlines()[0]
+                if hide == "untracked":
+                    git(path, "config", "status.showUntrackedFiles", "no")
+                    (path / "hidden-wip").write_text("mine\n")
+                else:
+                    git(path, "update-index", "--" + hide, tracked)
+                    (path / tracked).write_text("edited behind the index\n")
+                self.assertEqual(git(path, "status", "--porcelain"), "")
+                r = self.handoff(task)
+                self.assertState(r, 0, "handed off")
+                self.assertEqual(self.rec(task)["handoff_head"], head)
+                self.assertEqual(git(path, "rev-parse", "HEAD"), head)
+                if hide == "untracked":
+                    self.assertEqual((path / "hidden-wip").read_text(), "mine\n")
+                else:
+                    self.assertEqual((path / tracked).read_text(), "edited behind the index\n")
 
     def test_handoff_of_an_unpushed_commit_is_refused(self):
         path, head, branch = self.pushed()

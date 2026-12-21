@@ -209,9 +209,12 @@ scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
   `wt.sh handoff <repo> <task> --pr <url>`. That records, in your own ownership
   record, that the repair of this pull request at the commit you pushed may be
   done by someone else (for example the PRRQ fix worker). It is not `finish`:
-  the task is not marked complete or released and the worktree stays. It is
-  refused while the worktree has uncommitted changes or is not exactly what you
-  pushed. It ends when you run `handoff --revoke`, when you resume the task
+  the task is not marked complete or released and the worktree stays. What
+  you hand off is the one commit you pushed: it is refused when the worktree is
+  not on a branch or its HEAD is not the commit origin has. It does not look
+  for other work in your worktree, so commit and push everything that belongs
+  to the pull request first; anything left uncommitted stays yours, untouched,
+  and is not part of the hand-off. It ends when you run `handoff --revoke`, when you resume the task
   with `start`, and when anyone pushes a different commit (the hand-off names
   one commit). Nothing else hands a branch over: not queueing it, not a quiet
   checkout, not an ended session, not elapsed time. Work whose owner left

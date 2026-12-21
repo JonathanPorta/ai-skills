@@ -41,9 +41,13 @@
 #         (pull request, branch, commit, time) into the task's own ownership record
 #         and nothing else: the task is not marked complete or released, and the
 #         worktree stays. Only the record's owner can make or revoke it. It is
-#         refused while the worktree has uncommitted changes, is not on a branch,
-#         or is not exactly what was pushed to origin. --revoke withdraws it, and so
-#         does resuming the task with `start`.
+#         refused when the worktree is not on a branch or its HEAD is not exactly
+#         the commit origin has for that branch: what is handed off is one pushed
+#         commit. It does not look for other work in the worktree. Files that are
+#         not in that commit (uncommitted, untracked, hidden from status) are not
+#         handed off and are not touched: a repairer works in its own checkout
+#         from the pushed commit and never force-pushes. --revoke withdraws the
+#         hand-off, and so does resuming the task with `start`.
 #
 # owner   read-only: may someone else repair <branch>'s pull request at --head? It reads
 #         ownership records and nothing else: no process, timestamp or checkout is
@@ -738,7 +742,6 @@ cmd_handoff() {
   [ -d "$wt" ] || die "worktree $wt is missing; nothing to hand off"
   branch="$(g -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || die "$wt is not on a branch; finish what is in progress first"
   head="$(g -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || die "cannot read HEAD in $wt"
-  [ -z "$(g -C "$wt" status --porcelain 2>/dev/null || printf '?')" ] || die "$wt has uncommitted changes; commit and push them, or remove them, before handing off"
   up="$(g -C "$wt" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || die "$branch is not on origin as far as this repository knows; push it before handing off"
   [ "$up" = "$head" ] || die "$branch is not what was pushed (HEAD ${head:0:12}, origin ${up:0:12}); push or pull before handing off"
   { printf 'pr\tstring\t%s\n' "$pr"
