@@ -1364,8 +1364,19 @@ class TestOwner(WtFixture):
     def test_handoff_when_gh_is_missing_is_incomplete(self):
         self.pushed()
         before = self.record()
-        keep = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if not os.path.exists(os.path.join(d, "gh")))
-        r = self.wt("handoff", "demo", "task1", "--pr", self.PR, owner=self.OWNER, PATH=f"{self.ghdir}-none{os.pathsep}{keep}")
+        # Every command on PATH except gh. Dropping the directories that hold gh would
+        # also drop git and bash where gh is installed beside them (/usr/bin on CI).
+        farm = self.tmp / "no-gh-bin"
+        farm.mkdir()
+        for d in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for name in os.listdir(d):
+                link = farm / name
+                if name != "gh" and not os.path.lexists(link):
+                    os.symlink(os.path.join(d, name), link)
+        self.assertFalse((farm / "gh").exists())
+        r = self.wt("handoff", "demo", "task1", "--pr", self.PR, owner=self.OWNER, PATH=str(farm))
         self.assertIncomplete(r, "gh could not read", before)
 
     def test_handoff_while_another_record_names_the_branch_without_a_handoff_is_incomplete_naming_it(self):
