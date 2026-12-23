@@ -1,9 +1,9 @@
 # ai-rules
 
-Structured rules for AI-assisted development. Forces codebase understanding,
-acceptance criteria, validation-before-implementation, and human gates at
-critical decision points. Includes a first-class design domain for user-facing
-UX/UI work.
+**Humans approve policy, automation enforces policy, and independent reviewers review implementation.**
+
+These rules cover planning, validation and independent review for engineering
+and design work. Reuse decisions that already cover the requested outcome.
 
 ## The Problem
 
@@ -20,11 +20,11 @@ error handling, and produce screens that look polished but fall apart in real us
 
 A set of mandatory rules that enforce:
 
-1. **Codebase analysis before proposals** — AI must document its understanding and get human confirmation
-2. **Human-approved acceptance criteria** before any code is written
+1. **Codebase analysis before proposals** — document constraints and resolve material unknowns
+2. **Testable acceptance criteria** derived from the approved scope
 3. **AI-generated validation steps** before each task is implemented
 4. **Observable proof** of task completion (not self-assessment)
-5. **Human gates** at critical decision points
+5. **Independent review** of the implementation against those criteria
 6. **Phased project planning** for multi-feature initiatives
 7. **Session state persistence** so context loss doesn't mean knowledge loss
 8. **Design workflow discipline** for user-facing UX/UI work: intent, journeys, states, trust, hierarchy, and critique
@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/JonathanPorta/ai-rules/main/install
 
 This will:
 - **Fresh install:** `git subtree add` the latest release to `.ai-rules/`
-- **Update:** `git subtree pull` to the latest release if already installed
+- **Update:** `git subtree pull` to the latest release if already installed. If the repository uses the rules generator (`ai-rules.yaml`), rerun `.ai-rules/install.sh generate` afterwards.
 - **Abort:** warn and exit if `.ai-rules/` exists but wasn't installed by this script
 
 ### Manual: Git Subtree
@@ -83,9 +83,17 @@ git submodule add https://github.com/JonathanPorta/ai-rules.git .ai-rules
 cp -r ai-rules/ /path/to/your/project/.ai-rules/
 ```
 
+After installing, choose your settings with `.ai-rules/install.sh init`. The
+first run in a terminal offers to create the generator environment (a one-time
+download); `make -C .ai-rules setup` creates it explicitly. See
+[Configure the Rules with `ai-rules.yaml`](#configure-the-rules-with-ai-rulesyaml).
+
 ## Platform Setup
 
-After installing, generate platform-specific config stubs:
+New repositories should start with `.ai-rules/install.sh init`; see the next
+section. The `setup.sh` path below is the path for legacy platform stubs. It is
+unchanged and keeps working for existing consumers. To generate
+platform-specific config stubs with `setup.sh`:
 
 ```bash
 # Use the defaults (claude + copilot)
@@ -121,16 +129,64 @@ project-specific additions.
 Stub bodies live in `templates/platform-stubs/`. To add a platform, edit
 `PLATFORMS_TABLE` in `setup.sh` and drop a matching template file there.
 
+## Configure the Rules with `ai-rules.yaml`
+
+Choose which rules, workflows, platforms and skills a repository gets with one
+small config file, `ai-rules.yaml` (or `.json`). A file containing only
+`version: 1` selects the defaults. Run `.ai-rules/install.sh init` to choose
+settings with prompts, or `.ai-rules/install.sh generate` to render from an
+existing file. No setting grants publication rights or suppresses a safety or
+review requirement.
+
+```bash
+# Choose settings with prompts, preview the diff, then write ai-rules.yaml
+# and the generated files
+.ai-rules/install.sh init
+
+# The same with no prompts: defaults, existing values and flags only
+.ai-rules/install.sh init --yes
+
+# Render from the config you already have
+.ai-rules/install.sh generate
+
+# Report drift without changing anything (exit 1 when files differ; a newer
+# release that changes nothing else only adds a note), or preview the diffs
+# without writing
+.ai-rules/install.sh generate --check
+.ai-rules/install.sh generate --dry-run
+```
+
+`ai-rules.yaml` lives at the repository root. The generated instructions go to
+`.ai-rules-generated/`, and the selected platforms get managed blocks in
+`CLAUDE.md`, `AGENTS.md` and `.github/copilot-instructions.md`. Text outside
+the markers in those files is yours and is never rewritten. Commit the config
+and the generated files. The generator needs Python 3.9 or newer and one
+isolated environment, created once. An interactive `init` offers to create it
+on the first run; `make -C .ai-rules setup` creates it explicitly. Without a
+terminal, with `--yes`, or for any other command the missing environment exits 3
+and prints the exact command to create it.
+
+Repositories wired with `setup.sh` keep working unchanged. If you later run
+`init` or `generate` there, `--dry-run` shows each legacy stub that would be
+replaced by a managed block before anything is written. To change the rules or
+the generator, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+- Quick start: <https://jonathanporta.github.io/ai-rules/quickstart/>
+- Settings reference: <https://jonathanporta.github.io/ai-rules/>
+- JSON Schema for editors: <https://jonathanporta.github.io/ai-rules/schemas/ai-rules.v1.schema.json>
+
+Build the reference locally with `make docs`; it writes `_site/`.
+
 ## Role-Based Agents
 
 The `agents/` directory contains four complementary agent definitions that
-mirror the workflow's human gates. Each role has scoped tool access to
+separate implementation from its verification. Each role has scoped tool access to
 enforce separation of planning, validation, implementation, and review.
 
 | Agent | Tools | Purpose |
 |-------|-------|---------|
 | [planner](agents/planner.md) | read, search | Explores the codebase, produces analysis, and generates PRDs with acceptance criteria. Does not write code. |
-| [implementer](agents/implementer.md) | read, search, edit, execute | Decomposes approved PRDs into tasks and implements them using validation-first development. |
+| [implementer](agents/implementer.md) | read, search, edit, execute | Decomposes approved requirements (a PRD, issue or recorded request) into tasks and implements them using validation-first development. |
 | [validator](agents/validator.md) | read, search, edit, execute | Writes validation plans and test cases before implementation, then executes them to verify task completion. |
 | [reviewer](agents/reviewer.md) | read, search, execute | Reviews completed work against acceptance criteria and produces verification evidence tables. |
 
@@ -144,7 +200,7 @@ These agents divide the ai-rules workflow into distinct roles with appropriate
 tool access:
 
 - **planner** handles Phases 1–2 (PRD and task generation). Limited to read-only
-  tools to enforce human gates before any code is written.
+  tools so planning stays separate from implementation.
 - **validator** handles the validation-first discipline from Phase 3. Writes
   validation plans, creates failing tests (red phase), and runs all validation
   checks after implementation (green phase). Can write test files but not
@@ -171,7 +227,7 @@ one of them into a junk drawer.
   (Claude Code, Windsurf, Copilot) auto-discover these by their
   `description` field; reference-only platforms (Cursor, Amp) point at
   `.ai-rules/skills/` from their stub. Skills wrap rules with a trigger
-  shape and hard gates; they do not duplicate rule content.
+  shape and explicit checkpoints; they do not duplicate rule content.
 - **`hooks/`** *(reserved, not used yet)* — event-triggered enforcement
   that runs in the harness rather than the model.
 - **`mcp/`** *(reserved, not used yet)* — external tool/integration
@@ -179,7 +235,7 @@ one of them into a junk drawer.
 
 Decision rule: if it is always-on, it is a rule. If it is a role with
 scoped tools, it is an agent. If it is a request-triggered workflow that
-preserves human gates, it is a skill.
+preserves the applicable constraints, it is a skill.
 
 ## Structure
 
@@ -198,7 +254,7 @@ preserves human gates, it is a skill.
       design-example.md            # Example of the design rules in practice
   rules/
     00-project-planning.md         # Phased planning for multi-feature projects
-    01-workflow-overview.md        # End-to-end process with human gates
+    01-workflow-overview.md        # Decision boundaries and independent review
     02-prd.md                      # Codebase analysis, PRD generation, acceptance criteria
     03-task-generation.md          # Task decomposition with validation criteria
     04-validation-first.md         # Write validation before implementation
@@ -210,7 +266,7 @@ preserves human gates, it is a skill.
     10-branch-pr-commit-conventions.md    # (Optional) git naming conventions
     11-styleguide-overlays.md             # (Optional) private writing-style overlays
     12-human-copyable-outputs.md          # (Optional, enabled by default) draft-only /tmp/ai-* outputs; authorized publication follows Rule 09
-    13-phase-gate-audits.md               # Audit before phase transitions and PR descriptions
+    13-phase-gate-audits.md               # Verify at task, feature and phase exits
     design/
       30-design-principles.md      # Design principles for coherent user-facing work
       31-ux-brief-and-intent.md    # User, job, emotional goal, constraints, success
@@ -264,30 +320,20 @@ preserves human gates, it is a skill.
 
 ### Single Feature Workflow
 
-```text
-Feature Request
-  → Codebase Analysis (AI writes, human reviews)     ← GATE
-  → PRD with Acceptance Criteria (human approves)    ← GATE
-  → Task Decomposition (human confirms parent tasks) ← GATE
-  → For each task:
-      → Validation plan (AI writes before coding)
-      → Implementation
-      → Validation execution (pass/fail reported)
-  → Feature Verification (human confirms ACs met)    ← GATE
-```
+Start with the requested outcome and relevant code. A task, issue or recorded
+request that already defines the outcome and acceptance criteria starts at
+task decomposition (Phase 2) unless the applicable workflow requires a PRD.
+Otherwise record acceptance criteria in a PRD. Break the work into tasks, plan validation, implement and run the checks. Use
+the existing independent review to verify the result against the criteria.
+The default validation mode is `auto-proceed`. Use `required` for a checkpoint
+the user or applicable policy explicitly calls for.
 
 ### Multi-Feature Project Workflow
 
-```text
-Project Vision
-  → Project Brief (human approves)                   ← GATE
-  → Phased Plan with Dependencies (human approves)  ← GATE
-  → Phase PRDs (human approves each)                ← GATE
-  → Phase Task Lists (human confirms parent tasks)  ← GATE
-  → Implementation + Validation per task
-  → Phase Verification                               ← GATE
-  → Next Phase
-```
+Record the brief, phases, dependencies and exit criteria. Apply the feature
+workflow within each phase. Use evidence and independent review to decide
+whether the phase meets its exit criteria. Reopen a human decision only if
+the scope, intended outcome or policy needs to change.
 
 ### Design Workflow
 
@@ -309,7 +355,8 @@ understand the flow and state model that screen belongs to.**
 
 | Work Type | Start Here |
 |-----------|------------|
-| Single feature implementation | `rules/02-prd.md` |
+| Single feature needing a PRD | `rules/02-prd.md` |
+| Single feature with criteria already defined | `rules/03-task-generation.md` |
 | Multi-feature initiative | `rules/00-project-planning.md` |
 | User-facing product or UX work | `rules/design/31-ux-brief-and-intent.md` |
 | Critique of an existing app or screen set | `templates/design/visual-audit-template.md` |
@@ -326,12 +373,12 @@ understand the flow and state model that screen belongs to.**
 
 | | Acceptance Criteria | Validation Criteria | Exit Criteria |
 |---|---|---|---|
-| **Owner** | Human | AI | Human + AI |
+| **Owner** | Human sets the outcome | Implementer | Independent reviewer verifies the outcome |
 | **Scope** | Feature-level | Task-level | Phase-level |
 | **When defined** | PRD phase | Pre-implementation | Project planning |
 | **What it answers** | "What does done mean?" | "How do we prove this task got us there?" | "What must be true to move to the next phase?" |
-| **Approval** | Required before any work | Human reviews if desired | Required before next phase |
-| **Mutability** | Only with human approval | AI refines as needed | Only with human approval |
+| **Evidence** | User request or approved scope | Recorded check results | Independent review of exit criteria |
+| **Changes** | Ask before changing the outcome | Refine checks within scope | Ask before changing the exit criteria |
 
 ## Optional Rules
 
@@ -411,6 +458,11 @@ everything else → patch.
 
 The `.version` file tracks the installed version and origin, used by the
 installer to detect updates.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the daily commands, how to add
+a rule through the catalog and how to recover from drift.
 
 ## License
 
