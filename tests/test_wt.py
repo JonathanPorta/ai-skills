@@ -1388,14 +1388,28 @@ class TestOwner(WtFixture):
         self.assertTrue(r.stdout.rstrip().endswith("next owner: impl-02 (other-session)"), r.stdout)
         self.assertNotIn("handed off: repair", r.stdout)
         self.assertState(self.owner(branch, head), 1, "owned:")
+        # The other record going away must not turn the incomplete hand-off into a free one.
+        self.assertEqual(self.rec().get("handoff_head", ""), "")
+        (self.owners / "demo" / "task2.json").unlink()
+        self.assertState(self.owner(branch, head), 1, "owned:")
 
-    def test_handoff_while_another_record_is_unreadable_is_incomplete(self):
+    def test_handoff_while_another_record_is_unreadable_is_incomplete_and_leaves_nothing_free(self):
         _, head, branch = self.pushed()
-        (self.owners / "demo" / "broken.json").write_text("{not json")
+        broken = self.owners / "demo" / "broken.json"
+        broken.write_text("{not json")
         r = self.handoff()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("incomplete: unknown: ownership record", r.stdout)
-        self.assertIn("next owner: " + self.OWNER, r.stdout)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        self.assertIn("the hand-off was withdrawn", r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("next owner: " + self.OWNER), r.stdout)
+        self.assertEqual(self.rec().get("handoff_head", ""), "")
+        # Once the unrelated record is repaired, the repair is still the author's.
+        broken.unlink()
+        self.assertState(self.owner(branch, head), 1, "owned:")
+        # A second, successful hand-off is what frees it.
+        self.assertState(self.handoff(), 0, "handed off: repair of")
+        self.assertState(self.owner(branch, head), 0, "free:")
 
     def test_handoff_withdraws_itself_when_the_remote_head_moves_during_the_command(self):
         path, head, branch = self.pushed()

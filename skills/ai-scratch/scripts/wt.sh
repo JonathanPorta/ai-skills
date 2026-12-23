@@ -809,7 +809,10 @@ cmd_handoff() {
     case "$ans" in
       owned:*) who="${ans#owned: }"; who="${who%% has not handed off*}"; who="${who%% handed off another*}";;
     esac
-    printf 'incomplete: %s; next owner: %s\n' "$ans" "$who"; exit 1
+    # Only a `handed off:` line may leave the repair free: `owner` reads the
+    # record, not this line, so take the hand-off back out before saying so.
+    printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+    printf 'incomplete: %s; the hand-off was withdrawn; next owner: %s\n' "$ans" "$who"; exit 1
   fi
   live="$(g -C "$wt" ls-remote origin "refs/heads/$branch" 2>/dev/null)"; live="${live%%[[:space:]]*}"
   if [ "$live" != "$head" ]; then
