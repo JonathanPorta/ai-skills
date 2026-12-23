@@ -951,13 +951,57 @@ class TestOwner(WtFixture):
     OWNER = "impl-01 (0a1b2c3d-1111-2222-3333-444455556666)"
     PR = "https://github.com/example/demo/pull/7"
     OTHER_SHA = "0123456789abcdef0123456789abcdef01234567"
+    GH_STUB = (
+        "#!/bin/sh\n"
+        '[ -z "$GH_STUB_FAIL" ] || { echo "gh: stubbed failure" >&2; exit 1; }\n'
+        '[ -f "$GH_STUB_FILE" ] || { echo "gh: no pull request" >&2; exit 1; }\n'
+        'jq=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && jq="$a"; prev="$a"; done\n'
+        'if [ -n "$jq" ]; then exec jq -r "$jq" "$GH_STUB_FILE"; else cat "$GH_STUB_FILE"; fi\n'
+    )
+    # A git that, on the second `ls-remote`, first moves a branch on the bare remote:
+    # somebody pushes while `handoff` is running.
+    GIT_STUB = (
+        "#!/bin/sh\n"
+        'case " $* " in *" ls-remote "*)\n'
+        '  n=$(cat "$GH_STUB_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo $n >"$GH_STUB_COUNT"\n'
+        '  if [ -n "$GH_MOVE_REF" ] && [ "$n" = 2 ]; then %(git)s --git-dir "$GH_MOVE_GIT_DIR" update-ref "$GH_MOVE_REF" "$GH_MOVE_TO"; fi;;\n'
+        "esac\n"
+        'exec %(git)s "$@"\n'
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ghdir = self.tmp / "ghbin"
+        self.ghdir.mkdir()
+        for name, body in (("gh", self.GH_STUB), ("git", self.GIT_STUB % {"git": shutil.which("git")})):
+            (self.ghdir / name).write_text(body)
+            (self.ghdir / name).chmod(0o755)
+        self.ghfile = self.tmp / "gh-view.json"
+        # origin names GitHub (hand-off compares owner/name) but resolves to the local bare repository
+        git(self.primary, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+        git(self.primary, "config", f"url.{self.remote}.insteadOf", "https://github.com/example/demo.git")
+
+    def wt(self, *args: str, owner: str = "session-A", **extra_env: str):
+        extra_env.setdefault("PATH", f"{self.ghdir}{os.pathsep}{os.environ['PATH']}")
+        extra_env.setdefault("GH_STUB_FILE", str(self.ghfile))
+        extra_env.setdefault("GH_STUB_COUNT", str(self.tmp / "ls-remote-count"))
+        return super().wt(*args, owner=owner, **extra_env)
+
+    def gh_view(self, branch: str, head: str, **over) -> None:
+        """What `gh pr view` answers for the pull request."""
+        view = {"state": "OPEN", "isDraft": False, "headRefName": branch, "headRefOid": head,
+                "headRepository": {"name": "demo"}, "headRepositoryOwner": {"login": "example"}, "url": self.PR}
+        view.update(over)
+        self.ghfile.write_text(json.dumps(view))
 
     def pushed(self, task: str = "task1"):
         """A task worktree whose one commit is pushed to origin: (path, head, branch)."""
         path, _ = self.start(task, owner=self.OWNER)
         self.commit_in(path)
         git(path, "push", "-q", "-u", "origin", "HEAD")
-        return path, git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        head, branch = git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        self.gh_view(branch, head)
+        return path, head, branch
 
     def owner(self, branch: str, head: str, pr: str | None = None, **env: str):
         return self.wt("owner", "demo", branch, "--pr", pr or self.PR, "--head", head, **env)
@@ -1010,7 +1054,7 @@ class TestOwner(WtFixture):
     def test_a_revoked_handoff_is_owned_again(self):
         _, head, branch = self.handed_off()
         r = self.handoff("task1", "--revoke")
-        self.assertState(r, 0, "revoked")
+        self.assertState(r, 0, "retained: the repair of demo/task1 is yours again")
         self.assertState(self.owner(branch, head), 1, "has not handed off")
 
     def test_resuming_the_task_withdraws_the_handoff_and_says_so(self):
@@ -1256,12 +1300,152 @@ class TestOwner(WtFixture):
         self.assertIn("no ownership record", r.stderr)
         self.assertFalse((self.owners / "demo" / "nosuchtask.json").exists())
 
+    # --- handoff verifies itself: nothing is written unless the live facts agree ---
+
+    def assertIncomplete(self, r, reason: str, before: str):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("incomplete: "), r.stdout)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        self.assertIn(reason, r.stdout)
+        self.assertEqual(self.record(), before)
+
+    def test_handoff_when_someone_pushed_to_the_branch_is_incomplete_and_writes_nothing(self):
+        path, head, branch = self.pushed()
+        git(self.remote, "update-ref", f"refs/heads/{branch}", git(self.remote, "rev-parse", "refs/heads/main"))
+        before = self.record()
+        r = self.handoff()
+        self.assertIncomplete(r, "this worktree's HEAD", before)
+        self.assertIn("stays with " + self.OWNER, r.stdout)
+
+    def test_handoff_when_the_remote_cannot_be_read_is_incomplete(self):
+        _, head, branch = self.pushed()
+        self.remote.rename(self.remote.with_name("demo.git.gone"))
+        before = self.record()
+        self.assertIncomplete(self.handoff(), "cannot read the live remote head", before)
+
+    def test_handoff_of_a_closed_or_merged_pull_request_is_incomplete(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        for state in ("CLOSED", "MERGED"):
+            self.gh_view(branch, head, state=state)
+            self.assertIncomplete(self.handoff(), f"is {state}, not OPEN", before)
+
+    def test_handoff_when_the_pull_request_has_another_head_branch_is_incomplete(self):
+        _, head, branch = self.pushed()
+        self.gh_view("jp/f/somebody-else", head)
+        self.assertIncomplete(self.handoff(), "has head branch jp/f/somebody-else", self.record())
+
+    def test_handoff_when_the_pull_request_has_another_head_commit_is_incomplete(self):
+        _, head, branch = self.pushed()
+        self.gh_view(branch, self.OTHER_SHA)
+        self.assertIncomplete(self.handoff(), "has head " + self.OTHER_SHA, self.record())
+
+    def test_handoff_for_a_pull_request_of_another_repository_is_incomplete(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        r = self.handoff(pr="https://github.com/example/other/pull/7")
+        self.assertIncomplete(r, "is a pull request of example/other, but origin is example/demo", before)
+        self.gh_view(branch, head, headRepository={"name": "demo"}, headRepositoryOwner={"login": "a-fork"})
+        self.assertIncomplete(self.handoff(), "has its head in a-fork/demo", before)
+
+    def test_the_repository_comparison_ignores_case_and_accepts_ssh_and_https_origins(self):
+        _, head, branch = self.pushed()
+        for url in ("git@github.com:Example/Demo.git", "https://github.com/EXAMPLE/demo", "ssh://git@github.com/example/demo.git"):
+            git(self.primary, "config", f"url.{self.remote}.insteadOf", url)
+            git(self.primary, "remote", "set-url", "origin", url)
+            self.assertState(self.handoff(), 0, "handed off: repair of")
+
+    def test_handoff_when_gh_fails_is_incomplete_and_writes_nothing(self):
+        self.pushed()
+        before = self.record()
+        r = self.wt("handoff", "demo", "task1", "--pr", self.PR, owner=self.OWNER, GH_STUB_FAIL="1")
+        self.assertIncomplete(r, "gh could not read", before)
+
+    def test_handoff_when_gh_is_missing_is_incomplete(self):
+        self.pushed()
+        before = self.record()
+        # Every command on PATH except gh. Dropping the directories that hold gh would
+        # also drop git and bash where gh is installed beside them (/usr/bin on CI).
+        farm = self.tmp / "no-gh-bin"
+        farm.mkdir()
+        for d in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for name in os.listdir(d):
+                link = farm / name
+                if name != "gh" and not os.path.lexists(link):
+                    os.symlink(os.path.join(d, name), link)
+        self.assertFalse((farm / "gh").exists())
+        r = self.wt("handoff", "demo", "task1", "--pr", self.PR, owner=self.OWNER, PATH=str(farm))
+        self.assertIncomplete(r, "gh could not read", before)
+
+    def test_handoff_while_another_record_names_the_branch_without_a_handoff_is_incomplete_naming_it(self):
+        _, head, branch = self.pushed()
+        self.second_record(branch, handed_off=False)
+        r = self.handoff()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("incomplete: owned: impl-02 (other-session) has not handed off"), r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("next owner: impl-02 (other-session)"), r.stdout)
+        self.assertNotIn("handed off: repair", r.stdout)
+        self.assertState(self.owner(branch, head), 1, "owned:")
+        # The other record going away must not turn the incomplete hand-off into a free one.
+        self.assertEqual(self.rec().get("handoff_head", ""), "")
+        (self.owners / "demo" / "task2.json").unlink()
+        self.assertState(self.owner(branch, head), 1, "owned:")
+
+    def test_handoff_while_another_record_is_unreadable_is_incomplete_and_leaves_nothing_free(self):
+        _, head, branch = self.pushed()
+        broken = self.owners / "demo" / "broken.json"
+        broken.write_text("{not json")
+        r = self.handoff()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("incomplete: unknown: ownership record", r.stdout)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        self.assertIn("the hand-off was withdrawn", r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("next owner: " + self.OWNER), r.stdout)
+        self.assertEqual(self.rec().get("handoff_head", ""), "")
+        # Once the unrelated record is repaired, the repair is still the author's.
+        broken.unlink()
+        self.assertState(self.owner(branch, head), 1, "owned:")
+        # A second, successful hand-off is what frees it.
+        self.assertState(self.handoff(), 0, "handed off: repair of")
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_handoff_withdraws_itself_when_the_remote_head_moves_during_the_command(self):
+        path, head, branch = self.pushed()
+        newer = git(self.remote, "rev-parse", "refs/heads/main")
+        r = self.wt("handoff", "demo", "task1", "--pr", self.PR, owner=self.OWNER, GH_MOVE_REF=f"refs/heads/{branch}",
+                    GH_MOVE_TO=newer, GH_MOVE_GIT_DIR=str(self.remote))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"incomplete: origin's {branch} moved to {newer} during the command", r.stdout)
+        self.assertEqual(self.rec().get("handoff_head", ""), "")
+        self.assertState(self.owner(branch, head), 1, "owned:")
+
+    def test_revoke_says_retained_and_the_repair_is_owned_again(self):
+        _, head, branch = self.handed_off()
+        r = self.handoff("task1", "--revoke")
+        self.assertEqual(r.stdout, "retained: the repair of demo/task1 is yours again\n")
+        self.assertState(self.owner(branch, head), 1, "owned:")
+
+    def test_no_ownership_record_says_the_repair_stays_with_the_session(self):
+        r = self.handoff("nosuchtask")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no ownership record", r.stderr)
+        self.assertIn("stays with the current session until a person decides", r.stderr)
+
+    def test_owner_never_calls_gh(self):
+        _, head, branch = self.handed_off()
+        r = self.wt("owner", "demo", branch, "--pr", self.PR, "--head", head, GH_STUB_FAIL="1", PATH=f"{self.ghdir}-none{os.pathsep}/usr/bin:/bin")
+        self.assertState(r, 0, "free:")
+
     # --- handoff success ---
 
     def test_handoff_prints_that_it_handed_off_and_records_the_statement(self):
         _, head, branch = self.pushed()
         r = self.handoff()
-        self.assertState(r, 0, "handed off")
+        self.assertEqual(r.stdout, f"handed off: repair of {self.PR} at {head} ({branch}) is free for the holder of the repair claim "
+                                   "until you revoke it, resume the task or push again\n")
+        self.assertState(self.owner(branch, head), 0, "free:")
         d = self.rec()
         self.assertEqual((d["handoff_pr"], d["handoff_branch"], d["handoff_head"], d["pr"]),
                          (self.PR, branch, head, self.PR))
@@ -1288,6 +1472,7 @@ class TestOwner(WtFixture):
         self.commit_in(path, "h")
         git(path, "push", "-q", "origin", "HEAD")
         new = git(path, "rev-parse", "HEAD")
+        self.gh_view(branch, new)
         self.assertState(self.handoff(), 0, "handed off")
         self.assertState(self.owner(branch, new), 0, "free:")
         self.assertState(self.owner(branch, old), 1, "stale")

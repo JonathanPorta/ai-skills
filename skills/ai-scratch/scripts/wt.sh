@@ -6,7 +6,7 @@
 #   wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--owner ID] [--no-fetch]
 #   wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
 #   wt.sh relocate <repo> [--dry-run]
-#   wt.sh handoff <repo> <task> --pr URL [--revoke] [--owner ID]
+#   wt.sh handoff <repo> <task> --pr URL [--revoke] [--owner ID]   # last step of publishing, unless you stay
 #   wt.sh owner  <repo> <branch> --pr URL --head SHA
 #
 # start   creates (or, for the same owner, resumes) ~/devel/worktrees/portaj/<repo>/<task>
@@ -37,17 +37,25 @@
 #         git command that changes a repository (run `git worktree repair` first).
 #
 # handoff  the owner of a task says: "I am done with this pull request at the commit I
-#         pushed; its repair may be done by someone else." It writes that statement
-#         (pull request, branch, commit, time) into the task's own ownership record
-#         and nothing else: the task is not marked complete or released, and the
-#         worktree stays. Only the record's owner can make or revoke it. It is
-#         refused when the worktree is not on the task's recorded branch or its
-#         HEAD is not exactly the commit origin has for that branch: what is handed off is one pushed
-#         commit. It does not look for other work in the worktree. Files that are
-#         not in that commit (uncommitted, untracked, hidden from status) are not
-#         handed off and are not touched: a repairer works in its own checkout
-#         from the pushed commit and never force-pushes. --revoke withdraws the
-#         hand-off, and so does resuming the task with `start`.
+#         pushed; its repair may be done by someone else." It is the last step of
+#         publishing, unless you stay to repair the pull request yourself. It
+#         writes that statement (pull request, branch, commit, time) into the task's
+#         own ownership record and nothing else: the task is not marked complete or
+#         released, and the worktree stays. Only the record's owner can make or
+#         revoke it. It is refused when the worktree is not on the task's recorded
+#         branch or its HEAD is not exactly the commit origin has for that branch:
+#         what is handed off is one pushed commit. It verifies itself and prints one
+#         status line, exit 0 only for `handed off:`. Before writing it reads the LIVE
+#         remote head (it must be HEAD) and the pull request through gh (OPEN, this
+#         branch, this commit, the repository origin names); after writing it asks the
+#         question a repair worker asks (`owner`) and re-reads the remote head. Any
+#         failure prints `incomplete: <reason>` with who keeps the repair, exit 1.
+#         It does not look for other work in the worktree. Files that are not in that
+#         commit (uncommitted, untracked, hidden from status) are not handed off and
+#         are not touched: a repairer works in its own checkout from the pushed commit
+#         and never force-pushes. --revoke withdraws the hand-off (`retained:`), and
+#         so does resuming the task with `start`. A hand-off grants no authority to
+#         push or merge.
 #
 # owner   read-only: may someone else repair <branch>'s pull request at --head? It reads
 #         ownership records and nothing else: no process, timestamp or checkout is
@@ -714,6 +722,20 @@ cmd_relocate() {
 }
 
 # --- repair hand-off: the owner's own statement, and the read of it ---
+
+# "owner/name" (lowercase) of a GitHub remote URL; fails for anything else.
+github_slug() {
+  local u="${1%/}"; u="${u%.git}"
+  case "$u" in
+    git@github.com:*)          u="${u#git@github.com:}";;
+    ssh://git@github.com/*)    u="${u#ssh://git@github.com/}";;
+    https://github.com/*)      u="${u#https://github.com/}";;
+    *) return 1;;
+  esac
+  case "$u" in */*/*|*/|/*|''|*[!A-Za-z0-9._/-]*) return 1;; */*) ;; *) return 1;; esac
+  printf '%s' "$u" | tr 'A-Z' 'a-z'
+}
+
 cmd_handoff() {
   local repo="${1:-}" task="${2:-}"; shift 2 2>/dev/null || usage
   local pr="" revoke=0
@@ -727,12 +749,12 @@ cmd_handoff() {
   done
   name_ok "$repo" && name_ok "$task" || die "repo and task must be plain names" 2
   local me; me="$(owner_id)"
-  load_record "$repo" "$task" || die "no ownership record for $repo/$task at $OWNERS_DIR/$repo/$task.json"
+  load_record "$repo" "$task" || die "no ownership record for $repo/$task at $OWNERS_DIR/$repo/$task.json; the repair of this pull request stays with the current session until a person decides"
   [ "$REC_STATUS" = malformed ] && die "record $REC is malformed; fix it by hand"
   [ "$REC_OWNER" = "$me" ] || die "task $repo/$task is owned by '$REC_OWNER'; only the owner hands its repair off or takes it back"
   if [ "$revoke" = 1 ]; then
     printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
-    printf 'revoked: the repair of %s is yours again\n' "$repo/$task"; return 0
+    printf 'retained: the repair of %s is yours again\n' "$repo/$task"; return 0
   fi
   [ "$REC_STATUS" = released ] && die "task $repo/$task is released; there is nothing left to hand off"
   case "$pr" in https://github.com/*/*/pull/*[0-9]) ;; *) die "handoff needs --pr <pull request URL>" 2;; esac
@@ -746,6 +768,31 @@ cmd_handoff() {
   head="$(g -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || die "cannot read HEAD in $wt"
   up="$(g -C "$wt" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || die "$branch is not on origin as far as this repository knows; push it before handing off"
   [ "$up" = "$head" ] || die "$branch is not what was pushed (HEAD ${head:0:12}, origin ${up:0:12}); push or pull before handing off"
+
+  # The command verifies itself: it writes nothing until the live remote head, the
+  # pull request and the repository agree, and it answers with the question a repair
+  # worker will ask. It never reports a hand-off it has not seen succeed.
+  local stays="the repair of $repo/$task stays with ${REC_OWNER:-its owner}"
+  incomplete() { printf 'incomplete: %s; %s\n' "$1" "$stays"; exit 1; }
+  local live
+  live="$(g -C "$wt" ls-remote origin "refs/heads/$branch" 2>/dev/null)" || incomplete "cannot read the live remote head of $branch"
+  live="${live%%[[:space:]]*}"
+  [ "$live" = "$head" ] || incomplete "origin's $branch is ${live:-absent} but this worktree's HEAD is $head (someone pushed, or the push is not complete)"
+
+  local oslug uslug view st hbranch hsha howner hname purl
+  oslug="$(github_slug "$(g -C "$wt" config --get remote.origin.url 2>/dev/null)")" || incomplete "origin is not a GitHub repository this command can name"
+  uslug="$(github_slug "${pr%/pull/*}")" || incomplete "cannot read the repository from $pr"
+  [ "$uslug" = "$oslug" ] || incomplete "$pr is a pull request of $uslug, but origin is $oslug"
+  view="$(gh pr view "$pr" --json state,isDraft,headRefName,headRefOid,headRepository,headRepositoryOwner,url \
+          --jq '[.state, .headRefName, .headRefOid, (.headRepositoryOwner.login // "-"), (.headRepository.name // "-"), .url] | @tsv' 2>/dev/null)" \
+    || incomplete "gh could not read $pr"
+  IFS=$'\t' read -r st hbranch hsha howner hname purl <<<"$view"
+  [ "$st" = OPEN ] || incomplete "$pr is ${st:-unreadable}, not OPEN"
+  [ "$hbranch" = "$branch" ] || incomplete "$pr has head branch ${hbranch:-unknown}, not $branch"
+  [ "$hsha" = "$head" ] || incomplete "$pr has head ${hsha:-unknown}, not $head"
+  [ "$(printf '%s/%s' "$howner" "$hname" | tr 'A-Z' 'a-z')" = "$oslug" ] || incomplete "$pr has its head in $howner/$hname, not in $oslug"
+  [ "$(printf '%s' "${purl%/}" | tr 'A-Z' 'a-z')" = "$(printf '%s' "${pr%/}" | tr 'A-Z' 'a-z')" ] || incomplete "gh answered for $purl, not $pr"
+
   { printf 'pr\tstring\t%s\n' "$pr"
     printf 'handoff_pr\tstring\t%s\n' "$pr"
     printf 'handoff_branch\tstring\t%s\n' "$branch"
@@ -753,7 +800,27 @@ cmd_handoff() {
     printf 'handoff_at\tstring\t%s\n' "$(now)"
   } >"$WT_TMP/ov"
   update_record "$REC" "$WT_TMP/ov"
-  printf 'handed off: repair of %s at %s (%s) may be done by someone else until you revoke it, resume the task or push again\n' "$pr" "${head:0:12}" "$branch"
+
+  # The question a repair worker asks, then the remote head once more.
+  local ans rc=0 who
+  ans="$(cmd_owner "$repo" "$branch" --pr "$pr" --head "$head" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    who="$REC_OWNER"
+    case "$ans" in
+      owned:*) who="${ans#owned: }"; who="${who%% has not handed off*}"; who="${who%% handed off another*}";;
+    esac
+    # Only a `handed off:` line may leave the repair free: `owner` reads the
+    # record, not this line, so take the hand-off back out before saying so.
+    printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+    printf 'incomplete: %s; the hand-off was withdrawn; next owner: %s\n' "$ans" "$who"; exit 1
+  fi
+  live="$(g -C "$wt" ls-remote origin "refs/heads/$branch" 2>/dev/null)"; live="${live%%[[:space:]]*}"
+  if [ "$live" != "$head" ]; then
+    printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+    printf 'incomplete: origin'"'"'s %s moved to %s during the command, so the hand-off of %s was withdrawn; next owner: %s\n' "$branch" "${live:-nothing}" "$head" "$REC_OWNER"
+    exit 1
+  fi
+  printf 'handed off: repair of %s at %s (%s) is free for the holder of the repair claim until you revoke it, resume the task or push again\n' "$pr" "$head" "$branch"
 }
 
 cmd_owner() {

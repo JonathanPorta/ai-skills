@@ -198,27 +198,39 @@ scripts/wt.sh start <repo> <task> [--branch B] [--base REF] [--purpose TEXT]
 scripts/wt.sh list [<repo>]
 scripts/wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--no-fetch]
 scripts/wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
-scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # you are done; someone else may repair it
+scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # last step of publishing, unless you stay
 scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
 ```
 
-- **You keep the repair of your pull request until you hand it off.** A change
-  request on your branch is yours to fix while you are still in the session.
-  When you have pushed, opened or updated the pull request, queued it for
-  review, and will not stay to repair it, say so as the last step of publishing:
-  `wt.sh handoff <repo> <task> --pr <url>`. That records, in your own ownership
-  record, that the repair of this pull request at the commit you pushed may be
-  done by someone else (for example the PRRQ fix worker). It is not `finish`:
-  the task is not marked complete or released and the worktree stays. What
-  you hand off is the one commit you pushed: it is refused when the worktree is
-  not on the task's recorded branch or its HEAD is not the commit origin has. It does not look
-  for other work in your worktree, so commit and push everything that belongs
-  to the pull request first; anything left uncommitted stays yours, untouched,
-  and is not part of the hand-off. It ends when you run `handoff --revoke`, when you resume the task
-  with `start`, and when anyone pushes a different commit (the hand-off names
-  one commit). Nothing else hands a branch over: not queueing it, not a quiet
-  checkout, not an ended session, not elapsed time. Work whose owner left
-  without handing off stays theirs until a person decides.
+- **Publishing a pull request ends with a hand-off, unless you stay.** Every
+  publication from a task worktree ends in your final report with one of three
+  outcomes: **handed off**, **retained** or **incomplete**.
+  - **Default: hand off.** After you have pushed, opened or updated the pull
+    request and run `prrq add <url>`, run `wt.sh handoff <repo> <task> --pr <url>`
+    as the last step of publishing and quote its status line. Do this without
+    being asked. The command checks itself: it reads the live remote head and the
+    pull request, writes the hand-off, asks the question a repair worker asks
+    (`owner`), and re-reads the remote head. Only a `handed off:` line, exit 0,
+    means the PRRQ fix worker may repair the pull request.
+  - **Retain only when you stay.** Keep the repair when you remain the active
+    author who will carry it through review in this same session, or when the
+    human told you to keep it. Report `retained: <reason>`. If you retained and
+    later stop (the session is ending, you are moving to other work, you are told
+    to stop), hand off then, before you leave.
+  - **`incomplete:` is reported as it is**, with who owns the repair next: the
+    command's own `incomplete:` line, no ownership record, or a repository
+    `wt.sh` does not manage. Never work around it, and never edit an ownership
+    record by hand.
+  - What a hand-off is: your own statement, in your own ownership record, that
+    the repair of this pull request at the one commit you pushed may be done by
+    someone else. It is not `finish`: nothing is completed or released and the
+    worktree stays (preserve it separately). It ends on `handoff --revoke`
+    (`retained:`), when you resume the task with `start`, and when anyone pushes
+    another commit. Commit and push everything that belongs to the pull request
+    first; anything uncommitted stays yours and is not handed off. Nothing else
+    hands a branch over: not queueing it, not a quiet checkout, not an ended
+    session, not elapsed time. A hand-off grants nobody new authority to push or
+    merge.
 - `owner` is the read-only question a repair worker asks before it touches a
   pull request branch, and again before it publishes: `free:` (exit 0) only
   when an ownership record names the branch and every unreleased record that
