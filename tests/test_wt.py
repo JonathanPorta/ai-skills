@@ -9,6 +9,7 @@ shape scratch-sweep.sh consumes.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -939,6 +940,386 @@ class TestWorkspaces(WtFixture):
         self.assertEqual(git(new, "worktree", "list", "--porcelain"), wts)
         self.assertNotEqual(self.wt("relocate", "demo", "--bogus", WT_WORKSPACES="demo").returncode, 0)
         self.assertNotEqual(self.wt("relocate", WT_WORKSPACES="demo").returncode, 0)
+
+
+class TestOwner(WtFixture):
+    """wt.sh handoff / owner: a repair worker may touch a branch only after its owner said so.
+
+    owner reads ownership records only: exit 0 free, 1 owned, 2 unknown.
+    """
+
+    OWNER = "impl-01 (0a1b2c3d-1111-2222-3333-444455556666)"
+    PR = "https://github.com/example/demo/pull/7"
+    OTHER_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def pushed(self, task: str = "task1"):
+        """A task worktree whose one commit is pushed to origin: (path, head, branch)."""
+        path, _ = self.start(task, owner=self.OWNER)
+        self.commit_in(path)
+        git(path, "push", "-q", "-u", "origin", "HEAD")
+        return path, git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD")
+
+    def owner(self, branch: str, head: str, pr: str | None = None, **env: str):
+        return self.wt("owner", "demo", branch, "--pr", pr or self.PR, "--head", head, **env)
+
+    def handoff(self, task: str = "task1", *extra: str, owner: str | None = None, pr: str | None = None):
+        args = ["handoff", "demo", task, *extra] if pr == "" else ["handoff", "demo", task, "--pr", pr or self.PR, *extra]
+        return self.wt(*args, owner=owner or self.OWNER)
+
+    def handed_off(self, task: str = "task1"):
+        path, head, branch = self.pushed(task)
+        r = self.handoff(task)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return path, head, branch
+
+    def rec(self, task: str = "task1") -> dict:
+        return json.loads(self.record(task))
+
+    def assertState(self, r, code: int, text: str):
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(text, r.stdout)
+
+    def assertRefused(self, r, task: str = "task1", before: str | None = None):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        if before is not None:
+            self.assertEqual(self.record(task), before)
+
+    # --- owner: the three answers ---
+
+    def test_no_record_for_the_branch_is_unknown(self):
+        r = self.owner("jp/f/nobody", self.OTHER_SHA)
+        self.assertState(r, 2, "unknown: no ownership record names jp/f/nobody")
+
+    def test_a_record_that_never_handed_off_is_owned(self):
+        _, head, branch = self.pushed()
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_a_handoff_at_the_pushed_commit_is_free(self):
+        _, head, branch = self.handed_off()
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_a_handoff_is_stale_for_another_head(self):
+        _, head, branch = self.handed_off()
+        self.assertState(self.owner(branch, self.OTHER_SHA), 1, "stale")
+
+    def test_a_handoff_is_not_valid_for_another_pull_request(self):
+        _, head, branch = self.handed_off()
+        r = self.owner(branch, head, pr="https://github.com/example/demo/pull/8")
+        self.assertState(r, 1, "stale")
+
+    def test_a_revoked_handoff_is_owned_again(self):
+        _, head, branch = self.handed_off()
+        r = self.handoff("task1", "--revoke")
+        self.assertState(r, 0, "revoked")
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_resuming_the_task_withdraws_the_handoff_and_says_so(self):
+        _, head, branch = self.handed_off()
+        r = self.wt("start", "demo", "task1", "--no-fetch", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("withdrawn", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_resuming_a_task_that_never_handed_off_prints_no_withdrawal(self):
+        self.pushed()
+        r = self.wt("start", "demo", "task1", "--no-fetch", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("withdrawn", r.stderr)
+
+    def test_a_released_record_without_a_handoff_is_unknown(self):
+        path, head, branch = self.pushed()
+        self.land(path)
+        self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
+        self.assertState(self.owner(branch, head), 2, "released without a repair hand-off")
+
+    def test_a_handed_off_record_that_is_later_released_still_reads_free(self):
+        path, head, branch = self.handed_off()
+        self.land(path)
+        r = self.wt("finish", "demo", "task1", "--release", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.rec()["released"])
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def second_record(self, branch: str, handed_off: bool) -> None:
+        """A second unreleased record naming the same branch, written by hand."""
+        d = self.rec()
+        d.update(task="task2", owner_session="impl-02 (other-session)", worktree=str(self.wt_root / "task2"))
+        if not handed_off:
+            for k in ("handoff_pr", "handoff_branch", "handoff_head", "handoff_at"):
+                d.pop(k, None)
+        (self.owners / "demo" / "task2.json").write_text(json.dumps(d, indent=2) + "\n")
+
+    def test_two_records_for_a_branch_where_only_one_handed_off_is_owned(self):
+        _, head, branch = self.handed_off()
+        self.second_record(branch, handed_off=False)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_two_records_that_both_handed_off_is_free(self):
+        _, head, branch = self.handed_off()
+        self.second_record(branch, handed_off=True)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    # --- owner: unreadable entries are never free ---
+
+    def test_a_directory_in_the_record_folder_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "bad.json").mkdir()
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    def test_a_dangling_symlink_in_the_record_folder_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "bad.json").symlink_to(self.tmp / "nowhere.json")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a mode-0 file")
+    def test_an_unreadable_record_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        bad = self.owners / "demo" / "bad.json"
+        bad.write_text("{}\n")
+        bad.chmod(0)
+        try:
+            self.assertState(self.owner(branch, head), 2, "unknown:")
+        finally:
+            bad.chmod(0o600)
+
+    def test_a_malformed_record_makes_the_answer_unknown(self):
+        _, head, branch = self.handed_off()
+        (self.owners / "demo" / "broken.json").write_text("{ not json\n")
+        self.assertState(self.owner(branch, head), 2, "malformed")
+
+    # --- the two cases once reported wrongly free ---
+
+    def test_a_clean_idle_worktree_is_owned_when_no_process_or_session_can_be_seen(self):
+        path, head, branch = self.pushed()
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        for f in ("index", "HEAD", "logs/HEAD"):
+            if (gd / f).exists():
+                os.utime(gd / f, (1_600_000_000, 1_600_000_000))
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        (stubs / "ps").write_text("#!/bin/sh\nexit 1\n")
+        (stubs / "ps").chmod(0o755)
+        empty = self.tmp / "no-sessions"
+        empty.mkdir()
+        r = self.owner(branch, head, WT_SESSION_DIRS=str(empty), PATH=f"{stubs}:{os.environ['PATH']}")
+        self.assertState(r, 1, "has not handed off")
+
+    def test_a_file_hidden_with_assume_unchanged_does_not_make_the_branch_free(self):
+        path, head, branch = self.pushed()
+        tracked = git(path, "ls-files").splitlines()[0]
+        git(path, "update-index", "--assume-unchanged", tracked)
+        (path / tracked).write_text("edited behind git's back\n")
+        self.assertEqual(git(path, "status", "--porcelain"), "")
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    # --- handoff refusals ---
+
+    def test_handoff_by_a_different_owner_is_refused(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        for r in (self.handoff(owner="impl-99 (someone-else)"),
+                  self.wt("handoff", "demo", "task1", "--pr", self.PR, "--owner", "impl-99 (someone-else)", owner=self.OWNER)):
+            self.assertRefused(r, before=before)
+            self.assertIn("owned by", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_revoke_by_a_different_owner_is_refused(self):
+        _, head, branch = self.handed_off()
+        before = self.record()
+        r = self.handoff("task1", "--revoke", owner="impl-99 (someone-else)")
+        self.assertRefused(r, before=before)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_handoff_hands_off_the_pushed_commit_and_leaves_other_work_alone(self):
+        """The hand-off is one pushed commit. It does not inspect the worktree, so
+        work that is not in that commit is neither handed off nor touched."""
+        path, head, branch = self.pushed()
+        tracked = git(path, "ls-files").splitlines()[0]
+        (path / "untracked-wip").write_text("mine\n")                 # visible to a plain status
+        (path / tracked).write_text("edited, uncommitted\n")          # visible to a plain status
+        r = self.handoff()
+        self.assertState(r, 0, "handed off")
+        self.assertEqual(self.rec()["handoff_head"], head)             # the pushed commit, nothing else
+        self.assertEqual((path / "untracked-wip").read_text(), "mine\n")
+        self.assertEqual((path / tracked).read_text(), "edited, uncommitted\n")
+        self.assertEqual(git(path, "rev-parse", "HEAD"), head)
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_handoff_does_not_depend_on_what_status_can_see(self):
+        """Hidden work (untracked files switched off, assume-unchanged, skip-worktree)
+        gets the same answer as visible work: the pushed commit is handed off, the
+        files stay where they are."""
+        for hide in ("untracked", "assume-unchanged", "skip-worktree"):
+            with self.subTest(hide=hide):
+                task = "t-" + hide
+                path, head, branch = self.pushed(task)
+                tracked = git(path, "ls-files").splitlines()[0]
+                if hide == "untracked":
+                    git(path, "config", "status.showUntrackedFiles", "no")
+                    (path / "hidden-wip").write_text("mine\n")
+                else:
+                    git(path, "update-index", "--" + hide, tracked)
+                    (path / tracked).write_text("edited behind the index\n")
+                self.assertEqual(git(path, "status", "--porcelain"), "")
+                r = self.handoff(task)
+                self.assertState(r, 0, "handed off")
+                self.assertEqual(self.rec(task)["handoff_head"], head)
+                self.assertEqual(git(path, "rev-parse", "HEAD"), head)
+                if hide == "untracked":
+                    self.assertEqual((path / "hidden-wip").read_text(), "mine\n")
+                else:
+                    self.assertEqual((path / tracked).read_text(), "edited behind the index\n")
+
+    def test_handoff_from_another_branch_than_the_tasks_is_refused(self):
+        """A renamed or switched branch is not the one the record names, so nobody
+        asking about it would find the hand-off: refuse instead of reporting one."""
+        for how in ("renamed", "switched"):
+            with self.subTest(how=how):
+                task = "t-" + how
+                path, _, old = self.pushed(task)
+                new = old + "-2"
+                if how == "renamed":
+                    git(path, "branch", "-m", new)
+                else:
+                    git(path, "switch", "-q", "-c", new)
+                git(path, "push", "-q", "-u", "origin", "HEAD")
+                head = git(path, "rev-parse", "HEAD")
+                before = self.record(task)
+                r = self.handoff(task)
+                self.assertRefused(r, before=before, task=task)
+                self.assertNotIn("handed off", r.stdout)
+                self.assertIn("recorded on branch " + old, r.stderr)
+                self.assertNotIn("handoff_head", json.loads(self.record(task)))
+                self.assertState(self.owner(new, head), 2, "unknown:")
+                self.assertState(self.owner(old, head), 1, "has not handed off")
+
+    def test_handoff_of_an_unpushed_commit_is_refused(self):
+        path, head, branch = self.pushed()
+        self.commit_in(path, "h")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not what was pushed", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_from_a_detached_head_is_refused(self):
+        path, head, branch = self.pushed()
+        git(path, "checkout", "-q", "--detach")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not on a branch", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_of_a_branch_never_pushed_is_refused(self):
+        path, _ = self.start("task1", owner=self.OWNER)
+        self.commit_in(path)
+        branch, head = git(path, "rev-parse", "--abbrev-ref", "HEAD"), git(path, "rev-parse", "HEAD")
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("not on origin", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_without_a_pull_request_is_refused(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        r = self.handoff(pr="")
+        self.assertRefused(r, before=before)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_with_something_that_is_not_a_github_pull_request_url_is_refused(self):
+        _, head, branch = self.pushed()
+        before = self.record()
+        for bad in ("https://example.com/a/b/pull/7", "https://github.com/a/b/issues/7",
+                    "https://github.com/a/b/pull/x", "7", "https://github.com/a/b/pull/"):
+            r = self.handoff(pr=bad)
+            self.assertRefused(r, before=before)
+            self.assertEqual(r.returncode, 2, f"{bad}: {r.stdout}{r.stderr}")
+            self.assertIn("pull request URL", r.stderr)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_handoff_of_a_released_task_is_refused(self):
+        path, head, branch = self.pushed()
+        self.land(path)
+        self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
+        before = self.record()
+        r = self.handoff()
+        self.assertRefused(r, before=before)
+        self.assertIn("released", r.stderr)
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+
+    def test_handoff_of_an_unknown_task_is_refused(self):
+        r = self.handoff("nosuchtask")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no ownership record", r.stderr)
+        self.assertFalse((self.owners / "demo" / "nosuchtask.json").exists())
+
+    # --- handoff success ---
+
+    def test_handoff_prints_that_it_handed_off_and_records_the_statement(self):
+        _, head, branch = self.pushed()
+        r = self.handoff()
+        self.assertState(r, 0, "handed off")
+        d = self.rec()
+        self.assertEqual((d["handoff_pr"], d["handoff_branch"], d["handoff_head"], d["pr"]),
+                         (self.PR, branch, head, self.PR))
+        self.assertTrue(d["handoff_at"])
+
+    def test_handoff_leaves_the_task_neither_complete_nor_released_and_listable(self):
+        path, _, _ = self.handed_off()
+        d = self.rec()
+        self.assertFalse(d.get("complete", False))
+        self.assertFalse(d.get("released", False))
+        self.assertTrue(path.is_dir())
+        r = self.wt("list", "demo", owner=self.OWNER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("task1", r.stdout)
+
+    def test_handoff_twice_is_fine(self):
+        _, head, branch = self.handed_off()
+        r = self.handoff()
+        self.assertState(r, 0, "handed off")
+        self.assertState(self.owner(branch, head), 0, "free:")
+
+    def test_a_new_push_and_a_new_handoff_move_the_free_commit(self):
+        path, old, branch = self.handed_off()
+        self.commit_in(path, "h")
+        git(path, "push", "-q", "origin", "HEAD")
+        new = git(path, "rev-parse", "HEAD")
+        self.assertState(self.handoff(), 0, "handed off")
+        self.assertState(self.owner(branch, new), 0, "free:")
+        self.assertState(self.owner(branch, old), 1, "stale")
+
+    def test_owner_writes_nothing(self):
+        path, head, branch = self.handed_off()
+        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
+        snap = lambda: (self.record(), git(self.primary, "for-each-ref"), (gd / "index").stat().st_mtime_ns)
+        before = snap()
+        self.assertEqual(self.owner(branch, head).returncode, 0)
+        self.assertEqual(before, snap())
+
+    # --- owner usage errors ---
+
+    def test_an_option_without_its_value_is_a_usage_error_not_a_hang(self):
+        _, head, branch = self.pushed()
+        for args in (["owner", "demo", branch, "--pr", self.PR, "--head"],
+                     ["owner", "demo", branch, "--head", head, "--pr"]):
+            r = self.wt(*args)
+            self.assertEqual(r.returncode, 2, f"{args}: {r.stdout}{r.stderr}")
+            self.assertIn("needs a value", r.stderr)
+
+    def test_a_missing_pr_or_head_is_a_usage_error(self):
+        _, head, branch = self.pushed()
+        r = self.wt("owner", "demo", branch, "--head", head)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--pr", r.stderr)
+        r = self.wt("owner", "demo", branch, "--pr", self.PR)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--head", r.stderr)
+        self.assertEqual(self.wt("owner", "demo", branch, "--pr", self.PR, "--head", "abc").returncode, 2)
+        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--pr", self.PR, "--head", head).returncode, 2)
 
 
 if __name__ == "__main__":

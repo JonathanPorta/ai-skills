@@ -198,8 +198,35 @@ scripts/wt.sh start <repo> <task> [--branch B] [--base REF] [--purpose TEXT]
 scripts/wt.sh list [<repo>]
 scripts/wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--no-fetch]
 scripts/wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
+scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # you are done; someone else may repair it
+scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
 ```
 
+- **You keep the repair of your pull request until you hand it off.** A change
+  request on your branch is yours to fix while you are still in the session.
+  When you have pushed, opened or updated the pull request, queued it for
+  review, and will not stay to repair it, say so as the last step of publishing:
+  `wt.sh handoff <repo> <task> --pr <url>`. That records, in your own ownership
+  record, that the repair of this pull request at the commit you pushed may be
+  done by someone else (for example the PRRQ fix worker). It is not `finish`:
+  the task is not marked complete or released and the worktree stays. What
+  you hand off is the one commit you pushed: it is refused when the worktree is
+  not on the task's recorded branch or its HEAD is not the commit origin has. It does not look
+  for other work in your worktree, so commit and push everything that belongs
+  to the pull request first; anything left uncommitted stays yours, untouched,
+  and is not part of the hand-off. It ends when you run `handoff --revoke`, when you resume the task
+  with `start`, and when anyone pushes a different commit (the hand-off names
+  one commit). Nothing else hands a branch over: not queueing it, not a quiet
+  checkout, not an ended session, not elapsed time. Work whose owner left
+  without handing off stays theirs until a person decides.
+- `owner` is the read-only question a repair worker asks before it touches a
+  pull request branch, and again before it publishes: `free:` (exit 0) only
+  when an ownership record names the branch and every unreleased record that
+  names it carries a hand-off for exactly this pull request and commit;
+  `owned:` (exit 1) when a record names it without one; `unknown:` (exit 2)
+  when no record names it or a record cannot be read. It reads records only.
+  It looks at no process, clock or checkout, because none of them shows what
+  an owner intends.
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical
   primary `~/devel/portaj/<repo>` (`git worktree add`, after a fetch) and writes
   `~/devel/worktrees/.owners/<repo>/<task>.json`. It never switches the primary's

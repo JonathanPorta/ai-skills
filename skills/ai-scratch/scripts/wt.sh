@@ -6,6 +6,8 @@
 #   wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--owner ID] [--no-fetch]
 #   wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
 #   wt.sh relocate <repo> [--dry-run]
+#   wt.sh handoff <repo> <task> --pr URL [--revoke] [--owner ID]
+#   wt.sh owner  <repo> <branch> --pr URL --head SHA
 #
 # start   creates (or, for the same owner, resumes) ~/devel/worktrees/portaj/<repo>/<task>
 #         from the canonical primary ~/devel/portaj/<repo> without touching the branch
@@ -33,6 +35,33 @@
 #         longer a git work tree. Prints updated / already-current / skipped:
 #         <reason> per record and a count. --dry-run writes nothing. It runs no
 #         git command that changes a repository (run `git worktree repair` first).
+#
+# handoff  the owner of a task says: "I am done with this pull request at the commit I
+#         pushed; its repair may be done by someone else." It writes that statement
+#         (pull request, branch, commit, time) into the task's own ownership record
+#         and nothing else: the task is not marked complete or released, and the
+#         worktree stays. Only the record's owner can make or revoke it. It is
+#         refused when the worktree is not on the task's recorded branch or its
+#         HEAD is not exactly the commit origin has for that branch: what is handed off is one pushed
+#         commit. It does not look for other work in the worktree. Files that are
+#         not in that commit (uncommitted, untracked, hidden from status) are not
+#         handed off and are not touched: a repairer works in its own checkout
+#         from the pushed commit and never force-pushes. --revoke withdraws the
+#         hand-off, and so does resuming the task with `start`.
+#
+# owner   read-only: may someone else repair <branch>'s pull request at --head? It reads
+#         ownership records and nothing else: no process, timestamp or checkout is
+#         inspected, because none of them can show what an owner intends. One line:
+#           exit 0  free: ...     a record names the branch, and every unreleased record
+#                                 that names it carries a hand-off for exactly this pull
+#                                 request and commit
+#           exit 1  owned: ...    a record names the branch without such a hand-off
+#                                 (never handed off, revoked, or handed off at another
+#                                 commit: the owner pushed since)
+#           exit 2  unknown: ...  no record names the branch, or a record in the folder
+#                                 cannot be read. Not free.
+#         Work whose owner went away without handing off stays owned until a person
+#         decides; nothing here takes it over.
 #
 # Primaries: <repo> resolves to $WT_PRIMARIES/<repo>. Optional WT_WORKSPACES (environment,
 # else ~/.ai-scratch/config; default empty) is a whitespace-separated list of directory
@@ -225,7 +254,13 @@ cmd_start() {
     if [ -d "$target" ]; then
       g -C "$primary" worktree list --porcelain | LC_ALL=C grep -qxF "worktree $target" || die "$target exists but is not a registered worktree of $primary"
       branch="$(g -C "$target" symbolic-ref -q --short HEAD 2>/dev/null || printf '(detached)')"
-      printf 'last_used\tstring\t%s\n' "$(now)" >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+      printf 'last_used\tstring\t%s\n' "$(now)" >"$WT_TMP/ov"
+      # Resuming is taking the work back: a repair hand-off does not survive it.
+      if [ -n "$(scratch_owner_record_get "$REC" handoff_head)" ]; then
+        printf 'handoff_head\tstring\t\n' >>"$WT_TMP/ov"
+        printf 'wt: the repair hand-off of %s is withdrawn because you resumed it; hand off again when you are done\n' "$repo/$task" >&2
+      fi
+      update_record "$REC" "$WT_TMP/ov"
       printf 'resumed %s\nWT_PATH=%s\nWT_BRANCH=%s\nWT_RECORD=%s\n' "$repo/$task" "$target" "$branch" "$REC"
       return 0
     fi
@@ -678,6 +713,93 @@ cmd_relocate() {
   printf '%s: %s updated, %s already-current, %s skipped%s\n' "$repo" "$n_up" "$n_cur" "$n_skip" "$([ "$dry" = 1 ] && printf ' (dry run, nothing written)')"
 }
 
+# --- repair hand-off: the owner's own statement, and the read of it ---
+cmd_handoff() {
+  local repo="${1:-}" task="${2:-}"; shift 2 2>/dev/null || usage
+  local pr="" revoke=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr)     scratch_need_value $# "$1"; pr="$2"; shift 2;;
+      --owner)  scratch_need_value $# "$1"; OWNER_OPT="$2"; shift 2;;
+      --revoke) revoke=1; shift;;
+      *) die "unknown option: $1" 2;;
+    esac
+  done
+  name_ok "$repo" && name_ok "$task" || die "repo and task must be plain names" 2
+  local me; me="$(owner_id)"
+  load_record "$repo" "$task" || die "no ownership record for $repo/$task at $OWNERS_DIR/$repo/$task.json"
+  [ "$REC_STATUS" = malformed ] && die "record $REC is malformed; fix it by hand"
+  [ "$REC_OWNER" = "$me" ] || die "task $repo/$task is owned by '$REC_OWNER'; only the owner hands its repair off or takes it back"
+  if [ "$revoke" = 1 ]; then
+    printf 'handoff_head\tstring\t\n' >"$WT_TMP/ov"; update_record "$REC" "$WT_TMP/ov"
+    printf 'revoked: the repair of %s is yours again\n' "$repo/$task"; return 0
+  fi
+  [ "$REC_STATUS" = released ] && die "task $repo/$task is released; there is nothing left to hand off"
+  case "$pr" in https://github.com/*/*/pull/*[0-9]) ;; *) die "handoff needs --pr <pull request URL>" 2;; esac
+  case "${pr##*/}" in *[!0-9]*) die "handoff needs --pr <pull request URL>" 2;; esac
+  scratch_text_is_sane "$pr" || die "the pull request URL contains control characters" 2
+  local wt="$REC_WT" branch recbranch head up
+  [ -d "$wt" ] || die "worktree $wt is missing; nothing to hand off"
+  branch="$(g -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || die "$wt is not on a branch; finish what is in progress first"
+  recbranch="$(scratch_owner_record_get "$REC" branch)"
+  [ "$branch" = "$recbranch" ] || die "$wt is on $branch, but task $repo/$task is recorded on branch $recbranch: a hand-off covers the task's own branch, and nobody asking about $branch would find it. Push the work on $recbranch, or correct the branch in $REC by hand"
+  head="$(g -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || die "cannot read HEAD in $wt"
+  up="$(g -C "$wt" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || die "$branch is not on origin as far as this repository knows; push it before handing off"
+  [ "$up" = "$head" ] || die "$branch is not what was pushed (HEAD ${head:0:12}, origin ${up:0:12}); push or pull before handing off"
+  { printf 'pr\tstring\t%s\n' "$pr"
+    printf 'handoff_pr\tstring\t%s\n' "$pr"
+    printf 'handoff_branch\tstring\t%s\n' "$branch"
+    printf 'handoff_head\tstring\t%s\n' "$head"
+    printf 'handoff_at\tstring\t%s\n' "$(now)"
+  } >"$WT_TMP/ov"
+  update_record "$REC" "$WT_TMP/ov"
+  printf 'handed off: repair of %s at %s (%s) may be done by someone else until you revoke it, resume the task or push again\n' "$pr" "${head:0:12}" "$branch"
+}
+
+cmd_owner() {
+  local repo="" branch="" head="" pr=""
+  local use="usage: wt.sh owner <repo> <branch> --pr URL --head SHA"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --head|--pr) [ $# -ge 2 ] || die "$1 needs a value; $use" 2
+                   if [ "$1" = --head ]; then head="$2"; else pr="$2"; fi; shift 2;;
+      -*) die "unknown option: $1" 2;;
+      *) if [ -z "$repo" ]; then repo="$1"; elif [ -z "$branch" ]; then branch="$1"; else die "unexpected argument: $1" 2; fi; shift;;
+    esac
+  done
+  name_ok "$repo" || die "$use" 2
+  case "$branch" in ''|-*) die "$use" 2;; esac
+  case "$head" in *[!0-9a-f]*|'') die "owner needs --head <full commit sha>" 2;; esac
+  [ "${#head}" = 40 ] || die "owner needs --head <full commit sha>" 2
+  [ -n "$pr" ] || die "owner needs --pr <pull request URL>" 2
+
+  local f line status who hh given="" n=0
+  for f in "$OWNERS_DIR/$repo"/*.json; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    # A folder entry that is not a readable record could be a claim nobody can see.
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then printf 'unknown: %s is not a readable ownership record\n' "$f"; exit 2; fi
+    line="$(scratch_owner_record_parse "$f")"; status="${line%%	*}"
+    if [ "$status" = malformed ]; then printf 'unknown: ownership record %s is malformed\n' "$f"; exit 2; fi
+    [ "$(scratch_owner_record_get "$f" branch)" = "$branch" ] || continue
+    n=$((n + 1))
+    who="$(scratch_owner_record_get "$f" owner_session)"
+    hh="$(scratch_owner_record_get "$f" handoff_head)"
+    if [ -n "$hh" ] && [ "$hh" = "$head" ] && [ "$(scratch_owner_record_get "$f" handoff_pr)" = "$pr" ] \
+       && [ "$(scratch_owner_record_get "$f" handoff_branch)" = "$branch" ]; then
+      given="${who:-its owner} handed off the repair of this commit ($(scratch_owner_record_get "$f" handoff_at))"
+    elif [ "$status" = released ]; then
+      continue                      # history: its owner let the worktree go and claims nothing
+    elif [ -n "$hh" ]; then
+      printf 'owned: %s handed off another commit or pull request (%s), not this one; the hand-off is stale\n' "${who:-the owner}" "${hh:0:12}"; exit 1
+    else
+      printf 'owned: %s has not handed off the repair of %s\n' "${who:-the owner}" "$branch"; exit 1
+    fi
+  done
+  if [ "$n" = 0 ]; then printf 'unknown: no ownership record names %s in %s\n' "$branch" "$repo"; exit 2; fi
+  if [ -z "$given" ]; then printf 'unknown: %s was released without a repair hand-off\n' "$branch"; exit 2; fi
+  printf 'free: %s\n' "$given"
+}
+
 # Single-quote a value for a shell plan.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
@@ -691,6 +813,8 @@ case "$cmd" in
   finish) cmd_finish "$@";;
   check)  cmd_check "$@";;
   relocate) cmd_relocate "$@";;
+  handoff) cmd_handoff "$@";;
+  owner)  cmd_owner "$@";;
   -h|--help|help|'') usage 0;;
   *) die "unknown command: $cmd" 2;;
 esac
