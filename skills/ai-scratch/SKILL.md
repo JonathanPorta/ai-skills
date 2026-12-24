@@ -235,8 +235,12 @@ scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
   pull request branch, and again before it publishes: `free:` (exit 0) only
   when an ownership record names the branch and every unreleased record that
   names it carries a hand-off for exactly this pull request and commit;
-  `owned:` (exit 1) when a record names it without one; `unknown:` (exit 2)
-  when no record names it or a record cannot be read. It reads records only.
+  `owned:` (exit 1) when a record names it without one; `none:` (exit 3) when
+  no unreleased record names it; `unknown:` (exit 2) when a record cannot be
+  read. Only `free:` is a hand-off. After `owned:` or `none:` a repair queue may
+  still let another agent adopt the repair by its own rule (`prrq fix claim
+  --adopt`, after the owner's grace); after `unknown:` nobody should. It reads
+  records only.
   It looks at no process, clock or checkout, because none of them shows what
   an owner intends.
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical

@@ -66,10 +66,10 @@
 #           exit 1  owned: ...    a record names the branch without such a hand-off
 #                                 (never handed off, revoked, or handed off at another
 #                                 commit: the owner pushed since)
-#           exit 2  unknown: ...  no record names the branch, or a record in the folder
-#                                 cannot be read. Not free.
-#         Work whose owner went away without handing off stays owned until a person
-#         decides; nothing here takes it over.
+#           exit 2  unknown: ...  a record in the folder cannot be read. Not free.
+#           exit 3  none: ...     no unreleased record names the branch. Not a hand-off.
+#         Work whose owner went away without handing off stays owned here; whether
+#         its repair may be adopted is for the repair queue's own rule to decide.
 #
 # Primaries: <repo> resolves to $WT_PRIMARIES/<repo>. Optional WT_WORKSPACES (environment,
 # else ~/.ai-scratch/config; default empty) is a whitespace-separated list of directory
@@ -862,8 +862,8 @@ cmd_owner() {
       printf 'owned: %s has not handed off the repair of %s\n' "${who:-the owner}" "$branch"; exit 1
     fi
   done
-  if [ "$n" = 0 ]; then printf 'unknown: no ownership record names %s in %s\n' "$branch" "$repo"; exit 2; fi
-  if [ -z "$given" ]; then printf 'unknown: %s was released without a repair hand-off\n' "$branch"; exit 2; fi
+  if [ "$n" = 0 ]; then printf 'none: no ownership record names %s in %s\n' "$branch" "$repo"; exit 3; fi
+  if [ -z "$given" ]; then printf 'none: %s was released without a repair hand-off\n' "$branch"; exit 3; fi
   printf 'free: %s\n' "$given"
 }
 
