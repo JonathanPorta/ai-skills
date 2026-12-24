@@ -236,8 +236,8 @@ scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
   when an ownership record names the branch and every unreleased record that
   names it carries a hand-off for exactly this pull request and commit;
   `owned:` (exit 1) when a record names it without one; `none:` (exit 3) when
-  no unreleased record names it; `unknown:` (exit 2) when a record cannot be
-  read. Only `free:` is a hand-off. After `owned:` or `none:` a repair queue may
+  every record was read and no unreleased one names it; `unknown:` (exit 2) when
+  a record, or the folder that holds the records, cannot be read. Only `free:` is a hand-off. After `owned:` or `none:` a repair queue may
   still let another agent adopt the repair by its own rule (`prrq fix claim
   --adopt`, after the owner's grace); after `unknown:` nobody should. It reads
   records only.

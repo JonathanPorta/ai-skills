@@ -1031,6 +1031,7 @@ class TestOwner(WtFixture):
     # --- owner: the three answers ---
 
     def test_no_record_for_the_branch_is_none(self):
+        self.owners.mkdir(parents=True, exist_ok=True)   # a store that is missing altogether is unknown
         r = self.owner("jp/f/nobody", self.OTHER_SHA)
         self.assertState(r, 3, "none: no ownership record names jp/f/nobody")
 
@@ -1125,6 +1126,35 @@ class TestOwner(WtFixture):
             self.assertState(self.owner(branch, head), 2, "unknown:")
         finally:
             bad.chmod(0o600)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a mode-0 folder")
+    def test_a_folder_that_cannot_be_listed_or_entered_is_unknown_never_none(self):
+        _, head, branch = self.pushed()
+        for folder in (self.owners / "demo", self.owners):
+            for mode in (0o000, 0o300, 0o600):     # nothing, no listing, no entering
+                with self.subTest(folder=folder.name, mode=oct(mode)):
+                    before = folder.stat().st_mode & 0o777
+                    folder.chmod(mode)
+                    try:
+                        self.assertState(self.owner(branch, head), 2, "unknown:")
+                    finally:
+                        folder.chmod(before)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_a_missing_store_or_a_folder_that_is_none_is_unknown(self):
+        _, head, branch = self.pushed()
+        folder, away = self.owners / "demo", self.owners.parent / "away"
+        folder.rename(away)
+        folder.symlink_to(self.tmp / "nowhere")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+        folder.unlink()
+        folder.write_text("")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+        folder.unlink()
+        # The store is there and has no folder for the repository: nobody.
+        self.assertState(self.owner(branch, head), 3, "none:")
+        self.owners.rename(self.owners.parent / "gone")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
 
     def test_a_malformed_record_makes_the_answer_unknown(self):
         _, head, branch = self.handed_off()
