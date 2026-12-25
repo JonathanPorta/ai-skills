@@ -66,10 +66,12 @@
 #           exit 1  owned: ...    a record names the branch without such a hand-off
 #                                 (never handed off, revoked, or handed off at another
 #                                 commit: the owner pushed since)
-#           exit 2  unknown: ...  no record names the branch, or a record in the folder
-#                                 cannot be read. Not free.
-#         Work whose owner went away without handing off stays owned until a person
-#         decides; nothing here takes it over.
+#           exit 2  unknown: ...  a record, or the folder that holds them, cannot be read.
+#                                 Not free, and no evidence that nobody owns the branch.
+#           exit 3  none: ...     every record was read and no unreleased one names the
+#                                 branch. Not a hand-off.
+#         Work whose owner went away without handing off stays owned here; whether
+#         its repair may be adopted is for the repair queue's own rule to decide.
 #
 # Primaries: <repo> resolves to $WT_PRIMARIES/<repo>. Optional WT_WORKSPACES (environment,
 # else ~/.ai-scratch/config; default empty) is a whitespace-separated list of directory
@@ -840,13 +842,22 @@ cmd_owner() {
   [ "${#head}" = 40 ] || die "owner needs --head <full commit sha>" 2
   [ -n "$pr" ] || die "owner needs --pr <pull request URL>" 2
 
-  local f line status who hh given="" n=0
+  local d f line status who hh given="" n=0
+  # "Nobody is recorded" is an answer only when every record could be seen: a
+  # folder that cannot be listed and entered makes the glob below come up empty.
+  # A repository without a folder has no records, once the store itself is seen.
+  for d in "$OWNERS_DIR" "$OWNERS_DIR/$repo"; do
+    if [ "$d" != "$OWNERS_DIR" ] && [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
+    if [ ! -d "$d" ] || [ ! -r "$d" ] || [ ! -x "$d" ]; then
+      printf 'unknown: the ownership records in %s cannot be read\n' "$d"; exit 2
+    fi
+  done
   for f in "$OWNERS_DIR/$repo"/*.json; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     # A folder entry that is not a readable record could be a claim nobody can see.
     if [ ! -f "$f" ] || [ ! -r "$f" ]; then printf 'unknown: %s is not a readable ownership record\n' "$f"; exit 2; fi
     line="$(scratch_owner_record_parse "$f")"; status="${line%%	*}"
-    if [ "$status" = malformed ]; then printf 'unknown: ownership record %s is malformed\n' "$f"; exit 2; fi
+    case "$status" in ''|malformed) printf 'unknown: ownership record %s is malformed\n' "$f"; exit 2;; esac
     [ "$(scratch_owner_record_get "$f" branch)" = "$branch" ] || continue
     n=$((n + 1))
     who="$(scratch_owner_record_get "$f" owner_session)"
@@ -862,8 +873,8 @@ cmd_owner() {
       printf 'owned: %s has not handed off the repair of %s\n' "${who:-the owner}" "$branch"; exit 1
     fi
   done
-  if [ "$n" = 0 ]; then printf 'unknown: no ownership record names %s in %s\n' "$branch" "$repo"; exit 2; fi
-  if [ -z "$given" ]; then printf 'unknown: %s was released without a repair hand-off\n' "$branch"; exit 2; fi
+  if [ "$n" = 0 ]; then printf 'none: no ownership record names %s in %s\n' "$branch" "$repo"; exit 3; fi
+  if [ -z "$given" ]; then printf 'none: %s was released without a repair hand-off\n' "$branch"; exit 3; fi
   printf 'free: %s\n' "$given"
 }
 

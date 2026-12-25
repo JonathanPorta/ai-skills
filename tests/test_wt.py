@@ -945,7 +945,7 @@ class TestWorkspaces(WtFixture):
 class TestOwner(WtFixture):
     """wt.sh handoff / owner: a repair worker may touch a branch only after its owner said so.
 
-    owner reads ownership records only: exit 0 free, 1 owned, 2 unknown.
+    owner reads ownership records only: exit 0 free, 1 owned, 2 unreadable, 3 nobody.
     """
 
     OWNER = "impl-01 (0a1b2c3d-1111-2222-3333-444455556666)"
@@ -1030,9 +1030,10 @@ class TestOwner(WtFixture):
 
     # --- owner: the three answers ---
 
-    def test_no_record_for_the_branch_is_unknown(self):
+    def test_no_record_for_the_branch_is_none(self):
+        self.owners.mkdir(parents=True, exist_ok=True)   # a store that is missing altogether is unknown
         r = self.owner("jp/f/nobody", self.OTHER_SHA)
-        self.assertState(r, 2, "unknown: no ownership record names jp/f/nobody")
+        self.assertState(r, 3, "none: no ownership record names jp/f/nobody")
 
     def test_a_record_that_never_handed_off_is_owned(self):
         _, head, branch = self.pushed()
@@ -1070,11 +1071,11 @@ class TestOwner(WtFixture):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("withdrawn", r.stderr)
 
-    def test_a_released_record_without_a_handoff_is_unknown(self):
+    def test_a_released_record_without_a_handoff_is_none(self):
         path, head, branch = self.pushed()
         self.land(path)
         self.assertEqual(self.wt("finish", "demo", "task1", "--release", owner=self.OWNER).returncode, 0)
-        self.assertState(self.owner(branch, head), 2, "released without a repair hand-off")
+        self.assertState(self.owner(branch, head), 3, "released without a repair hand-off")
 
     def test_a_handed_off_record_that_is_later_released_still_reads_free(self):
         path, head, branch = self.handed_off()
@@ -1125,6 +1126,35 @@ class TestOwner(WtFixture):
             self.assertState(self.owner(branch, head), 2, "unknown:")
         finally:
             bad.chmod(0o600)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a mode-0 folder")
+    def test_a_folder_that_cannot_be_listed_or_entered_is_unknown_never_none(self):
+        _, head, branch = self.pushed()
+        for folder in (self.owners / "demo", self.owners):
+            for mode in (0o000, 0o300, 0o600):     # nothing, no listing, no entering
+                with self.subTest(folder=folder.name, mode=oct(mode)):
+                    before = folder.stat().st_mode & 0o777
+                    folder.chmod(mode)
+                    try:
+                        self.assertState(self.owner(branch, head), 2, "unknown:")
+                    finally:
+                        folder.chmod(before)
+        self.assertState(self.owner(branch, head), 1, "has not handed off")
+
+    def test_a_missing_store_or_a_folder_that_is_none_is_unknown(self):
+        _, head, branch = self.pushed()
+        folder, away = self.owners / "demo", self.owners.parent / "away"
+        folder.rename(away)
+        folder.symlink_to(self.tmp / "nowhere")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+        folder.unlink()
+        folder.write_text("")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
+        folder.unlink()
+        # The store is there and has no folder for the repository: nobody.
+        self.assertState(self.owner(branch, head), 3, "none:")
+        self.owners.rename(self.owners.parent / "gone")
+        self.assertState(self.owner(branch, head), 2, "unknown:")
 
     def test_a_malformed_record_makes_the_answer_unknown(self):
         _, head, branch = self.handed_off()
@@ -1234,7 +1264,7 @@ class TestOwner(WtFixture):
                 self.assertNotIn("handed off", r.stdout)
                 self.assertIn("recorded on branch " + old, r.stderr)
                 self.assertNotIn("handoff_head", json.loads(self.record(task)))
-                self.assertState(self.owner(new, head), 2, "unknown:")
+                self.assertState(self.owner(new, head), 3, "none:")
                 self.assertState(self.owner(old, head), 1, "has not handed off")
 
     def test_handoff_of_an_unpushed_commit_is_refused(self):
@@ -1292,7 +1322,7 @@ class TestOwner(WtFixture):
         r = self.handoff()
         self.assertRefused(r, before=before)
         self.assertIn("released", r.stderr)
-        self.assertState(self.owner(branch, head), 2, "unknown:")
+        self.assertState(self.owner(branch, head), 3, "none:")
 
     def test_handoff_of_an_unknown_task_is_refused(self):
         r = self.handoff("nosuchtask")
@@ -1504,7 +1534,7 @@ class TestOwner(WtFixture):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("--head", r.stderr)
         self.assertEqual(self.wt("owner", "demo", branch, "--pr", self.PR, "--head", "abc").returncode, 2)
-        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--pr", self.PR, "--head", head).returncode, 2)
+        self.assertEqual(self.wt("owner", "nosuchrepo", branch, "--pr", self.PR, "--head", head).returncode, 3)
 
 
 if __name__ == "__main__":
