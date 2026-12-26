@@ -198,51 +198,57 @@ scripts/wt.sh start <repo> <task> [--branch B] [--base REF] [--purpose TEXT]
 scripts/wt.sh list [<repo>]
 scripts/wt.sh finish <repo> <task> [--pr URL] [--note TEXT] [--bundle FILE] [--release] [--no-fetch]
 scripts/wt.sh check  <repo> <task> [--for-removal] [--no-fetch]
-scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # last step of publishing, unless you stay
+scripts/wt.sh handoff <repo> <task> --pr URL [--revoke]         # optional: you are leaving the PR for good
 scripts/wt.sh owner  <repo> <branch> --pr URL --head SHA        # read-only
 ```
 
-- **Publishing a pull request ends with a hand-off, unless you stay.** Every
-  publication from a task worktree ends in your final report with one of three
-  outcomes: **handed off**, **retained** or **incomplete**.
-  - **Default: hand off.** After you have pushed, opened or updated the pull
-    request and run `prrq add <url>`, run `wt.sh handoff <repo> <task> --pr <url>`
-    as the last step of publishing and quote its status line. Do this without
-    being asked. The command checks itself: it reads the live remote head and the
-    pull request, writes the hand-off, asks the question a repair worker asks
-    (`owner`), and re-reads the remote head. Only a `handed off:` line, exit 0,
-    means the PRRQ fix worker may repair the pull request.
-  - **Retain only when you stay.** Keep the repair when you remain the active
-    author who will carry it through review in this same session, or when the
-    human told you to keep it. Report `retained: <reason>`. If you retained and
-    later stop (the session is ending, you are moving to other work, you are told
-    to stop), hand off then, before you leave.
-  - **`incomplete:` is reported as it is**, with who owns the repair next: the
-    command's own `incomplete:` line, no ownership record, or a repository
-    `wt.sh` does not manage. Never work around it, and never edit an ownership
-    record by hand.
+- **The author stays with its pull request until it merges.** Publishing needs
+  no hand-off. After you push and open or update the pull request, the repair
+  stays yours; if a review queue such as PRRQ is installed, queue the pull
+  request with it.
+  - **Hand off only if you want to, when you are leaving for good.** Run
+    `wt.sh handoff <repo> <task> --pr <url>` and quote its status line. It only
+    says so early: a repair queue need not wait out your first opportunity. The
+    command checks itself: it reads the live remote head and the pull request,
+    writes the hand-off, asks `owner`, and re-reads the remote head. Only a
+    `handed off:` line, exit 0, means the hand-off was recorded and verified.
+  - **Report an `incomplete:` line as it is.** The same goes for no ownership
+    record, or a repository `wt.sh` does not manage. Never work around it, and
+    never edit an ownership record by hand.
   - What a hand-off is: your own statement, in your own ownership record, that
     the repair of this pull request at the one commit you pushed may be done by
     someone else. It is not `finish`: nothing is completed or released and the
     worktree stays (preserve it separately). It ends on `handoff --revoke`
     (`retained:`), when you resume the task with `start`, and when anyone pushes
     another commit. Commit and push everything that belongs to the pull request
-    first; anything uncommitted stays yours and is not handed off. Nothing else
-    hands a branch over: not queueing it, not a quiet checkout, not an ended
-    session, not elapsed time. A hand-off grants nobody new authority to push or
-    merge.
-- `owner` is the read-only question a repair worker asks before it touches a
-  pull request branch, and again before it publishes: `free:` (exit 0) only
-  when an ownership record names the branch and every unreleased record that
-  names it carries a hand-off for exactly this pull request and commit;
-  `owned:` (exit 1) when a record names it without one; `none:` (exit 3) when
-  every record was read and no unreleased one names it; `unknown:` (exit 2) when
-  a record, or the folder that holds the records, cannot be read. Only `free:` is a hand-off. After `owned:` or `none:` a repair queue may
-  still let another agent adopt the repair by its own rule (`prrq fix claim
-  --adopt`, after the owner's grace); after `unknown:` nobody should. It reads
-  records only.
-  It looks at no process, clock or checkout, because none of them shows what
-  an owner intends.
+    first; anything uncommitted stays yours and is not handed off. A hand-off
+    grants nobody new authority to push or merge.
+  - A repair queue may assign the repair to another agent with no hand-off. The
+    checkout and its unpublished commits still stay their owner's: nobody else
+    enters, resumes or removes that worktree, and a repairer works in its own
+    worktree from the pushed head.
+- `owner` is the read-only question of what the ownership records say about a
+  pull request branch: `free:` (exit 0) only when an ownership record names the
+  branch and every unreleased record that names it carries a hand-off for
+  exactly this pull request and commit; `owned:` (exit 1) when a record names it
+  without one; `none:` (exit 3) when every record was read and no unreleased one
+  names it; `unknown:` (exit 2) when a record, or the folder that holds the
+  records, cannot be read. The records are evidence and authorize nothing. A
+  repair queue, when one is used, decides who repairs and when, by its own
+  rules; this skill only answers what the ownership records say. It reads
+  records only. It looks at no process, clock or checkout, because none of them
+  shows what an owner intends.
+  - `none:` (nobody recorded) and `unknown:` (unreadable) are different answers.
+    Never treat one as the other.
+  - **On `unknown:`**, do not repair or push to that branch from another
+    session. Report what could not be read, so the owner or a person can fix it.
+  - **When the branch has local-only work** (uncommitted or unpushed), do not
+    repair or push to it from another session. Report it; the owner publishes or
+    hands off, or a person decides.
+- **A session that replaces a project's earlier session** gets its repository
+  scope from the person or the project instructions, and reconciles that
+  repository's open pull requests through the review queue, if one is installed.
+  A worktree's presence conveys no lease.
 - `start` creates `~/devel/worktrees/portaj/<repo>/<task>` from the canonical
   primary `~/devel/portaj/<repo>` (`git worktree add`, after a fetch) and writes
   `~/devel/worktrees/.owners/<repo>/<task>.json`. It never switches the primary's
