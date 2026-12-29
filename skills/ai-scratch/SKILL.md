@@ -185,6 +185,31 @@ exclusion is not.
   cleanup of such a worktree requires the record to say complete and released. No unique work may live
   only under `/private/tmp`: give it a ref in the common dir before the session ends.
 
+## Repository clone cache (`repo-cache.sh`)
+
+A tool that needs a local clone only now and then asks for it by name instead of
+cloning everything up front:
+
+```bash
+scripts/repo-cache.sh path    <owner/repo> [--host H]   # read-only: print the clone, or exit 1
+scripts/repo-cache.sh prepare <owner/repo> [--host H]   # clone on a miss, mark in use, print it
+scripts/repo-cache.sh release <owner/repo> [--host H]   # mark reclaimable, only when safe
+```
+
+- There is one entry per host and repository, directly under the scratch root
+  (`prrq-checkout--<host>--<owner>--<repo>`, lower case), created on demand. Its
+  ownership record is in `.prrq-checkout-cache/` inside the ownership directory.
+- `release` marks the record complete and released only when the clone has no
+  linked worktree, stash, uncommitted or untracked file, or commit that is on no
+  remote-tracking ref. The script never removes a clone: the normal sweep
+  reclaims a released entry under its usual rules, and the next `prepare`
+  clones it again.
+- It needs a configured scratch root; the built-in default is not used.
+- For `prrq`, the one line of configuration is
+  `PRRQ_FIX_CHECKOUT=<path to>/repo-cache.sh`. It reads `PRRQ_FIX_REPO`,
+  `PRRQ_CHECKOUT_HOST` and `PRRQ_CHECKOUT_PREPARE=1` or
+  `PRRQ_CHECKOUT_RELEASE=1` from the environment.
+
 ## Task worktrees (`wt.sh`)
 
 Agent task worktrees have one lifecycle, and it writes the ownership records the
