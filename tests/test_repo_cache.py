@@ -233,6 +233,43 @@ class RepoCacheTest(unittest.TestCase):
         git(self.entry, "stash", "-q")
         self.assert_refused("stash")
 
+    def grow_remote(self, files: int) -> None:
+        """Add <files> tracked files after one that sorts first in the index."""
+        seed = self.tmp / "seed-acme-demo"
+        (seed / "0-first").write_text("first\n")
+        (seed / "d").mkdir()
+        for i in range(files):
+            (seed / "d" / f"{i:05d}").write_text("")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "many files")
+        git(seed, "push", "-q", str(self.remote), "HEAD:refs/heads/main")
+
+    def test_release_refuses_a_hidden_index_flag_in_a_large_repository(self) -> None:
+        # A listing far larger than a pipe buffer, with the flagged entry first:
+        # a reader that stops at the first match must not turn into "clean".
+        self.grow_remote(12000)
+        self.prepare()
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            git(self.entry, "update-index", flag, "0-first")
+            (self.entry / "0-first").write_text("edited\n")
+            self.assertEqual(git(self.entry, "status", "--porcelain"), "")
+            for _ in range(5):
+                self.assert_refused("index flags")
+            git(self.entry, "update-index", flag.replace("--", "--no-"), "0-first")
+            git(self.entry, "checkout", "-q", "--", "0-first")
+        self.release()
+        self.assert_released(True)
+
+    def test_release_refuses_a_stash_among_many_branches(self) -> None:
+        self.prepare()
+        tip = git(self.entry, "rev-parse", "HEAD")
+        subprocess.run(["git", "-C", str(self.entry), "update-ref", "--stdin"], check=True, text=True,
+                       input="".join(f"create refs/heads/b{i:05d} {tip}\n" for i in range(12000)))
+        (self.entry / "f").write_text("changed\n")
+        git(self.entry, "stash", "-q")
+        for _ in range(3):
+            self.assert_refused("stash")
+
     def test_the_sweep_keeps_an_in_use_entry_and_offers_a_released_one(self) -> None:
         self.prepare()
         for p in [self.entry, *self.entry.rglob("*")]:

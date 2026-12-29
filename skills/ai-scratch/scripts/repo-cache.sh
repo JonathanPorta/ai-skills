@@ -214,9 +214,11 @@ keep_reason() {
   out="$(g -C "$ENTRY" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null)" || { printf 'git status failed'; return; }
   [ -z "$out" ] || { printf 'it has uncommitted or untracked files'; return; }
   out="$(g -C "$ENTRY" ls-files -v 2>/dev/null)" || { printf 'cannot read the index'; return; }
-  ! printf '%s\n' "$out" | LC_ALL=C grep -q '^[a-zS] ' || { printf 'index flags may hide uncommitted changes'; return; }
+  # No pipe into grep -q: it stops reading at the first match, the writer of a
+  # long listing then fails, and with pipefail a match would read as "none".
+  ! LC_ALL=C grep -q '^[a-zS] ' <<<"$out" || { printf 'index flags may hide uncommitted changes'; return; }
   out="$(g -C "$ENTRY" for-each-ref --format='%(refname)' refs/stash refs/heads 2>/dev/null)" || { printf 'cannot list branches'; return; }
-  ! printf '%s\n' "$out" | grep -qx 'refs/stash' || { printf 'it has a stash'; return; }
+  ! grep -qx 'refs/stash' <<<"$out" || { printf 'it has a stash'; return; }
   # HEAD, every local branch, and what their reflogs still remember.
   tips="$(for ref in HEAD $out; do
             g -C "$ENTRY" rev-parse -q --verify "$ref^{commit}" || exit 1
