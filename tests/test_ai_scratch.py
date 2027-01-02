@@ -9,6 +9,7 @@ scripts against disposable fixtures.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -161,6 +162,7 @@ class TestKeepGuards(ScratchFixture):
         deep.mkdir(parents=True)
         (deep / "f").write_text("old\n")
         backdate(self.root)
+        self.release("old-tree")
         (deep / "f").write_text("edited just now\n")
 
         self.assertIn("active within", self.sweep("--verbose").stdout)
@@ -171,6 +173,7 @@ class TestKeepGuards(ScratchFixture):
         new_repo(parent)
         git(parent, "worktree", "add", "-q", str(self.root / "linked"), "-b", "wtb")
         backdate(self.root)
+        self.release("linked")
         (self.root / "linked" / "f").write_text("dirty\n")
 
         out = self.sweep("--verbose").stdout
@@ -186,6 +189,7 @@ class TestKeepGuards(ScratchFixture):
         git(repo, "checkout", "-q", "--detach")
         git(repo, "commit", "-q", "--allow-empty", "-m", "exists only here")
         backdate(self.root)
+        self.release("detached")
 
         self.assertIn("unpushed commits", self.sweep("--verbose").stdout)
 
@@ -193,6 +197,7 @@ class TestKeepGuards(ScratchFixture):
         inner = self.root / "outer" / "inner"
         new_repo(inner)
         backdate(self.root)
+        self.release("outer")
 
         out = self.sweep("--verbose").stdout
         self.assertNotIn("FREE  outer", out)
@@ -336,6 +341,7 @@ class TestFailClosedDiscovery(ScratchFixture):
         deep = self.root / "deep" / "1" / "2" / "3" / "4" / "5" / "6" / "7" / "repo"
         new_repo(deep)
         backdate(self.root)
+        self.release("deep")
         self.assertNotIn("FREE  deep", self.sweep().stdout)
 
     def test_repository_with_a_corrupt_index_is_kept(self):
@@ -349,6 +355,7 @@ class TestFailClosedDiscovery(ScratchFixture):
         git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
         (repo / ".git" / "index").write_text("garbage")
         backdate(self.root)
+        self.release("corrupt")
 
         out = self.sweep("--verbose").stdout
         self.assertNotIn("FREE  corrupt", out)
@@ -357,6 +364,7 @@ class TestFailClosedDiscovery(ScratchFixture):
     def test_bare_repository_is_kept(self):
         subprocess.run(["git", "init", "-q", "--bare", str(self.root / "bare")], check=True)
         backdate(self.root)
+        self.release("bare")
         self.assertNotIn("FREE  bare", self.sweep().stdout)
 
     def test_protected_name_containing_a_space_is_honoured(self):
@@ -431,12 +439,13 @@ class TestPortabilityAndFraming(ScratchFixture):
     filenames that shell tooling cannot frame."""
 
     def test_repository_below_a_newline_bearing_path_is_found(self):
-        deep = self.root / "weird\npath" / "repo"
+        deep = self.root / "outer" / "weird\npath" / "repo"
         new_repo(deep)
         backdate(self.root)
+        self.release("outer")   # only a released entry is searched for repositories
         out = self.sweep("--verbose").stdout
         self.assertIn("unpushed commits", out)
-        self.assertNotIn("FREE  weird", out)
+        self.assertNotIn("FREE  outer", out)
 
     def test_distinct_names_do_not_render_identically(self):
         (self.root / "a\nbc").mkdir()
@@ -640,6 +649,7 @@ class TestReportingDoesNotDisturbWhatItReports(ScratchFixture):
         new_repo(dirty)
         (dirty / "f").write_text("uncommitted\n")
         backdate(self.root)
+        self.release("dirty")
 
         before = self._snapshot()
         self.sweep()
@@ -713,6 +723,7 @@ class TestGitMetadataIsNotUserActivity(ScratchFixture):
         new_repo(parent)
         git(parent, "worktree", "add", "-q", str(self.root / "linked"), "-b", "wtb")
         backdate(self.root)
+        self.release("linked")
         os.utime(self.root / "linked" / ".git", None)
 
         # It is kept for having unpushed work, never for the .git file's date.
@@ -1057,6 +1068,7 @@ class TestHoldAndDependencyGuards(ScratchFixture):
         repo = self.root / "idle-but-unpushed"
         new_repo(repo)
         backdate(self.root)
+        self.release("idle-but-unpushed")
         out = self.sweep("--verbose", "--older-than", "1").stdout
         self.assertRegex(out, r"KEEP\s+idle-but-unpushed\s.*unpushed commits")
         self.assertNotRegex(out, r"FREE\s+idle-but-unpushed\b")
@@ -1362,7 +1374,7 @@ class TestOwnershipRecords(ScratchFixture):
         backdate(self.root)
         self.release("fine", "plain")
         manifest = self.manifest_from_dry_run()
-        for text in ('{"worktree": "%s", "released": true}\n' % os.path.realpath(self.root / "fine"),  # one line
+        for text in ('{"worktree": "%s", "released": true\n' % os.path.realpath(self.root / "fine"),  # one line, unterminated
                      '{\n  "worktree": "relative/path",\n  "released": true\n}\n',
                      '{\n  "released": true\n}\n',
                      '{\n  "worktree": {"nested": true},\n  "released": true\n}\n',
@@ -1376,6 +1388,7 @@ class TestOwnershipRecords(ScratchFixture):
                 self.assertIn("broken.json", dry.stderr)
                 self.assertRegex(dry.stdout, r"KEEP\s+fine\s.*ownership records unreadable")
                 self.assertNotIn("FREE", dry.stdout)
+                self.assertEqual(dry.returncode, 4)
                 result = self.sweep("--apply", "--manifest", manifest)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ownership records unreadable", result.stderr)
@@ -1593,6 +1606,231 @@ class TestOwnershipRecords(ScratchFixture):
         self.assertIn("1 record", out.stdout)
 
 
+class TestOwnershipIndex(ScratchFixture):
+    """Any layout of a valid record means the same, one pass reads them all, and
+    an index that could not be completed never passes for a complete one."""
+
+    LAYOUTS = {
+        "compact": lambda d: json.dumps(d, ensure_ascii=False, separators=(",", ":")),
+        "one line": lambda d: json.dumps(d, ensure_ascii=False) + "\n",
+        "one key per line": lambda d: json.dumps(d, ensure_ascii=False, indent=2) + "\n",
+        "tabs and blank lines": lambda d: "\n\n" + json.dumps(d, ensure_ascii=False, indent="\t").replace(",\n", "\n,\n\n") + "\n\n",
+        "two keys per line": lambda d: json.dumps(d, ensure_ascii=False, indent=1).replace(',\n "released"', ', "released"'),
+    }
+
+    def lib(self, script: str, *args: str, env_extra: dict | None = None):
+        """Run library code under the system shell, as the scripts do."""
+        return subprocess.run(
+            ["bash", "-c", f'. "{SCRIPTS / "lib-scratch.sh"}"; {script}', "lib", *args],
+            capture_output=True, text=True, timeout=120, env={**os.environ, **(env_extra or {})})
+
+    def index(self, env_extra: dict | None = None):
+        """(return code, [(status, worktree, record file)])"""
+        out = self.tmp / "index"
+        res = self.lib('scratch_owner_index "$1" "$2"', str(self.owners), str(out), env_extra=env_extra)
+        rows = []
+        for line in out.read_text().splitlines():
+            status, wt, name = line.split("\t")
+            rows.append((status, os.fsdecode(bytes.fromhex(wt)), os.fsdecode(bytes.fromhex(name))))
+        return res.returncode, rows
+
+    def test_every_layout_of_a_valid_record_means_the_same(self):
+        (self.root / "task").mkdir()
+        real = os.path.realpath(self.root / "task")
+        fields = {"repository": "acme/w", "worktree": real, "purpose": 'say "hi", {ok}: [1]', "pr": None,
+                  "attempts": 3, "complete": True, "released": True}
+        for name, layout in self.LAYOUTS.items():
+            for released, status in ((True, "released"), (False, "unreleased")):
+                with self.subTest(layout=name, released=released):
+                    rec = self.owners / "r.json"
+                    rec.write_text(layout({**fields, "released": released}))
+                    self.assertEqual(self.index(), (0, [(status, real, os.path.realpath(rec))]))
+                    self.assertEqual(self.lib('scratch_owner_record_parse "$1"', str(rec)).stdout, f"{status}\t{real}\n")
+                    self.assertEqual(
+                        self.lib('scratch_owner_record_dump "$1"', str(rec)).stdout,
+                        f'repository\tstring\tacme/w\nworktree\tstring\t{real}\npurpose\tstring\tsay "hi", {{ok}}: [1]\n'
+                        f'pr\tnull\t\nattempts\tnumber\t3\ncomplete\tbool\ttrue\nreleased\tbool\t{str(released).lower()}\n')
+
+    def test_a_compact_record_does_not_keep_the_other_entries(self):
+        for name in ("one", "two", "three"):
+            (self.root / name).mkdir()
+        backdate(self.root)
+        self.release("one")
+        for name, released in (("two", True), ("three", False)):
+            (self.owners / f"{name}.json").write_text(json.dumps(
+                {"worktree": os.path.realpath(self.root / name), "complete": True, "released": released}, separators=(",", ":")))
+        dry = self.sweep("--verbose")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertRegex(dry.stdout, r"FREE\s+one\b")
+        self.assertRegex(dry.stdout, r"FREE\s+two\b")
+        self.assertRegex(dry.stdout, r"KEEP\s+three\s.*owner record not released \(three\.json\)")
+        self.assertNotIn("INCOMPLETE", dry.stdout)
+
+    def test_two_records_in_different_layouts_are_still_ambiguous(self):
+        (self.root / "disputed").mkdir()
+        backdate(self.root)
+        self.release("disputed")
+        (self.owners / "second.json").write_text(json.dumps(
+            {"worktree": os.path.realpath(self.root / "disputed"), "complete": True, "released": True}, separators=(",", ":")))
+        dry = self.sweep("--verbose")
+        self.assertRegex(dry.stdout, r"KEEP\s+disputed\s.*ambiguous ownership \(2 records\)")
+        self.assertNotIn("FREE", dry.stdout)
+
+    def test_text_that_is_not_one_flat_json_object_is_malformed(self):
+        good = '"worktree":"/w/a","complete":true,"released":true'
+        for text in ("", "\n", "{}", "[]", "null", "{" + good, good + "}", "{" + good + "}}", "{" + good + "} x",
+                     "{" + good + "}{" + good + "}", "{" + good + ",}", "{," + good + "}",
+                     '{"worktree":"/w/a" "complete":true,"released":true}',
+                     '{\n"worktree": "/w/a"\n"complete": true\n"released": true\n}\n',
+                     '{"worktree":"/w/a","complete":true,"released":truex}', '{"worktree":"/w/a","released":True}',
+                     '{"worktree":"/w/a","n":007}', '{"worktree":"/w/a","n":[1]}', '{"worktree":"/w/a","n":{"a":1}}',
+                     '{"worktree":"/w/a","note":"bad \\x escape"}', '{"worktree":"/w/a","note":"raw\nnewline"}',
+                     '{"worktree":"/w/a","note":"raw\ttab"}', '{"worktree":"/w/a","worktree":"/w/b"}',
+                     '{"released":true,"released":true,"worktree":"/w/a"}', "{'worktree':'/w/a'}",
+                     '{"worktree":null}', '{"worktree":"relative"}', '{"worktree":""}', '{"worktree":"/w/../a"}'):
+            with self.subTest(text=text):
+                rec = self.owners / "broken.json"
+                rec.write_text(text)
+                self.assertEqual(self.lib('scratch_owner_record_parse "$1"', str(rec)).stdout, "malformed\t\n")
+                self.assertEqual(self.index(), (1, [("malformed", "", os.path.realpath(rec))]))
+
+    def test_the_index_agrees_with_a_json_library_on_unusual_names(self):
+        link = self.tmp / "link"
+        link.symlink_to(self.root)
+        names = ["space name", 'quo"te', "apos\'trophe", "back\\slash", "caf\u00e9 \u65e5\u672c", "glob*[x]?", "a=b", "-dash",
+                 "$HOME `id`", "comma, {brace}: x"]
+        layouts = list(self.LAYOUTS.values())
+        expected = []
+        for i, name in enumerate(names):
+            if i % 3:
+                (self.root / name).mkdir()          # the others name a path that does not exist
+            base = link if i % 3 == 1 else Path(os.path.realpath(self.root))   # some go through a symlink
+            folder = self.owners / f"dir {name}"
+            folder.mkdir()
+            rec = folder / f"{name}.json"
+            rec.write_text(layouts[i % len(layouts)]({"worktree": f"{base / name}", "complete": True, "released": i % 2 == 0}))
+            wt = json.loads(rec.read_text())["worktree"]
+            expected.append(("unreleased" if i % 2 else "released",
+                             os.path.realpath(wt) if os.path.isdir(wt) else wt, os.path.realpath(rec)))
+        odd = self.owners / "new\nline.json"
+        odd.write_text('{"worktree":"/nowhere","complete":false,"released":false}')
+        expected.append(("unreleased", "/nowhere", os.path.realpath(odd)))
+        rc, rows = self.index()
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(rows), sorted(expected))
+
+    def test_one_malformed_record_is_named_and_the_others_are_still_indexed(self):
+        for i in range(3):
+            (self.owners / f"ok{i}.json").write_text('{"worktree":"/w/%d","complete":true,"released":true}' % i)
+        bad = self.owners / 'bad "one" \u00e9.json'
+        bad.write_text("{nope")
+        rc, rows = self.index()
+        self.assertEqual(rc, 1)
+        self.assertEqual([r[2] for r in rows if r[0] == "malformed"], [os.path.realpath(bad)])
+        self.assertEqual(sum(r[0] == "released" for r in rows), 3)
+
+    def _shim(self, tool: str, body: str) -> dict:
+        shims = self.tmp / "shims"
+        shims.mkdir(exist_ok=True)
+        (shims / tool).write_text(f'#!/bin/sh\nREAL="{shutil.which(tool) or "/usr/bin/false"}"\n{body}')
+        (shims / tool).chmod(0o755)
+        return {"PATH": f"{shims}:{os.environ['PATH']}"}
+
+    def test_the_number_of_processes_does_not_grow_with_the_records(self):
+        log = self.tmp / "calls"
+        for tool in ("awk", "od", "tr"):
+            env = self._shim(tool, f'echo {tool} >>"{log}"\nexec "$REAL" "$@"\n')
+        counts = []
+        for total in (2, 40):
+            for i in range(total):
+                (self.owners / f"{i}.json").write_text('{"worktree":"/w/%d","complete":true,"released":true}' % i)
+            log.write_text("")
+            self.assertEqual(self.index(env)[0], 0)
+            counts.append(len(log.read_text().splitlines()))
+        self.assertEqual(counts[0], counts[1])
+
+    def test_a_pass_that_stops_early_is_an_incomplete_index(self):
+        for i in range(5):
+            (self.owners / f"{i}.json").write_text('{"worktree":"/w/%d","complete":true,"released":true}' % i)
+        for body in ('"$REAL" "$@" | head -2\n', "exit 1\n", '"$REAL" "$@"; exit 123\n'):
+            with self.subTest(body=body):
+                rc, rows = self.index(self._shim("xargs", body))
+                self.assertEqual(rc, 1)
+                self.assertTrue(any(r[0] == "malformed" and "not every record could be checked" in r[2] for r in rows), rows)
+
+    def assertIncomplete(self, dry, what: str) -> None:
+        self.assertEqual(dry.returncode, 4, dry.stdout + dry.stderr)
+        last = dry.stdout.rstrip("\n").splitlines()[-1]
+        self.assertTrue(last.startswith("INCOMPLETE SCAN"), last)
+        self.assertIn(what, last)
+        self.assertNotIn("--manifest", dry.stdout)   # nothing is offered for deletion
+
+    def test_an_incomplete_dry_run_says_so_last_and_exits_4(self):
+        (self.root / "plain").mkdir()
+        backdate(self.root)
+        self.release("plain")
+        ok = self.sweep()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertNotIn("INCOMPLETE", ok.stdout)
+
+        bad = self.owners / "bad.json"
+        bad.write_text("{nope")
+        self.assertIncomplete(self.sweep(), "the ownership records")
+        self.assertIncomplete(self.sweep("--dry-run", "--verbose"), "the ownership records")
+        bad.unlink()
+
+        alt = self.root / "plain" / "objects" / "info" / "alternates"
+        alt.parent.mkdir(parents=True)
+        alt.write_text("/nowhere/objects\n")
+        self.addCleanup(subprocess.run, ["chmod", "u+r", str(alt)], capture_output=True)
+        alt.chmod(0)
+        self.assertIncomplete(self.sweep(), "the dependency scan")
+
+    def test_a_root_that_cannot_be_listed_is_incomplete(self):
+        (self.root / "plain").mkdir()
+        backdate(self.root)
+        self.release("plain")
+        env = self._shim("find", 'case "$*" in *"-mindepth 1 -maxdepth 1 -print0") echo "find: read error" >&2; exit 1;; esac\n'
+                                 'exec "$REAL" "$@"\n')
+        self.env.update(env)
+        self.assertIncomplete(self.sweep(), "the listing of the scratch root")
+
+    def test_apply_refuses_when_the_root_listing_fails_after_the_approved_entry(self):
+        (self.root / "plain").mkdir()
+        backdate(self.root)
+        self.release("plain")
+        manifest = self.manifest_from_dry_run()
+        self.env.update(self._shim(
+            "find", 'case "$*" in *"-mindepth 1 -maxdepth 1 -print0") "$REAL" "$@"; echo "find: read error" >&2; exit 1;; esac\n'
+                    'exec "$REAL" "$@"\n'))
+        out = self.sweep("--apply", "--manifest", manifest)
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("could not be listed in full; refusing to apply", out.stderr)
+        self.assertTrue((self.root / "plain").is_dir())
+
+    def test_an_entry_that_is_not_released_is_never_walked_or_measured(self):
+        for name in ("mine", "unrecorded", "done"):
+            new_repo(self.root / name)
+        backdate(self.root)
+        self.release("mine", released=False)
+        self.release("done")
+        log = self.tmp / "calls"
+        for tool in ("find", "git", "gh", "du"):
+            env = self._shim(tool, f'printf "%s\\n" "{tool} $*" >>"{log}"\nexec "$REAL" "$@"\n')
+        self.env.update(env)
+        dry = self.sweep("--verbose")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        calls = log.read_text()
+        for name in ("mine", "unrecorded"):
+            self.assertNotIn(f"{os.path.realpath(self.root)}/{name}", calls)
+        for tool in ("find", "git", "du"):           # the released one gets every check
+            self.assertRegex(calls, rf"(?m)^{tool} .*{re.escape(os.path.realpath(self.root))}/done")
+        self.assertRegex(dry.stdout, r"KEEP\s+mine\s+unmeasured\s+owner record not released")
+        self.assertRegex(dry.stdout, r"KEEP\s+unrecorded\s+unmeasured\s+no ownership record")
+        self.assertRegex(dry.stdout, r"KEEP\s+done\s+[0-9.]+KB\s+unpushed commits")
+        self.assertRegex(dry.stdout, r"keep\s+3 entries\s+[0-9.]+KB \+ 2 not measured")
+
+
 class TestGitHubHeldCommits(ScratchFixture):
     """Commits GitHub already holds count as pushed; everything unproven stays unpushed."""
 
@@ -1601,6 +1839,7 @@ class TestGitHubHeldCommits(ScratchFixture):
         new_repo(repo)
         git(repo, "remote", "add", "origin", url)   # no remote refs: every commit is "local-only"
         backdate(self.root)
+        self.release("squashed")   # git and gh are asked about released entries only
         return repo
 
     def _gh(self, body: str) -> dict:
@@ -1615,13 +1854,15 @@ class TestGitHubHeldCommits(ScratchFixture):
         for ln in self.sweep("--verbose").stdout.splitlines():
             if ln.startswith("  KEEP  ") and ln.split()[1] == "squashed":
                 return ln.split("  ")[-1].strip()
+            if ln.startswith("  FREE  ") and ln.split()[1] == "squashed":
+                return "FREE"
         return ""
 
     PRESENT = 'case "$4" in repos/acme/widgets/commits/*) exit 0;; esac; exit 1\n'
 
-    def test_commit_github_holds_falls_through_to_the_next_rule(self):
+    def test_commit_github_holds_counts_as_pushed(self):
         self._repo()
-        self.assertEqual(self._reason(**self._gh(self.PRESENT)), "no ownership record")
+        self.assertEqual(self._reason(**self._gh(self.PRESENT)), "FREE")
 
     def test_commit_github_lacks_is_unpushed(self):
         self._repo()
@@ -1669,7 +1910,7 @@ class TestGitHubHeldCommits(ScratchFixture):
     def test_only_the_confirmed_tip_falls_through(self):
         repo = self._repo()
         tip = self._out(repo, "rev-parse", "HEAD")
-        self.assertEqual(self._reason(**self._gh(self._only(tip))), "no ownership record")
+        self.assertEqual(self._reason(**self._gh(self._only(tip))), "FREE")
 
     def test_reflog_only_commit_after_amend_is_unpushed(self):
         repo = self._repo()
@@ -1690,7 +1931,7 @@ class TestGitHubHeldCommits(ScratchFixture):
     def test_lookup_is_pinned_to_github_com_despite_gh_host(self):
         self._repo()
         self.assertEqual(self._reason(GH_HOST="ghe.example.invalid", **self._gh(self.PINNED)),
-                         "no ownership record")
+                         "FREE")
 
     def test_another_host_affirming_is_unpushed(self):
         self._repo()
@@ -1699,7 +1940,6 @@ class TestGitHubHeldCommits(ScratchFixture):
 
     def test_apply_rechecks_with_the_same_rule(self):
         self._repo()
-        self.release("squashed")
         self.env = {"AI_SCRATCH_CONFIG_DIR": self.cfg, **self._gh(self.PRESENT)}
         manifest = self.manifest_from_dry_run()
         # GitHub stops holding it between review and apply: the entry must survive.

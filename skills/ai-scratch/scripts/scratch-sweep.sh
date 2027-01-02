@@ -11,6 +11,11 @@
 # A dry run writes a manifest. --apply consumes one and refuses if reality has
 # drifted from it, so the thing deleted is the thing that was approved.
 #
+# Exit codes: 0 done; 1 refused, failed, or an apply that skipped an entry;
+# 2 usage; 3 apply refused by a hold; 4 INCOMPLETE dry run: the dependency scan,
+# the ownership records or the root listing could not be read in full, so the
+# report proves nothing about what is reclaimable. Its last line says so.
+#
 set -uo pipefail
 
 SELF_DIR="$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P)"
@@ -40,7 +45,7 @@ while [ $# -gt 0 ]; do
     --apply)       APPLY=1; shift;;
     -n|--dry-run)  APPLY=0; shift;;
     -v|--verbose)  VERBOSE=1; shift;;
-    -h|--help)     sed -n '3,14p' "$0"; exit 0;;
+    -h|--help)     sed -n '3,19p' "$0"; exit 0;;
     *) scratch_die "unknown option: $1" 2;;
   esac
 done
@@ -76,23 +81,39 @@ fi
 human() { awk -v k="$1" 'BEGIN{split("KB MB GB TB",u," ");i=1;while(k>=1024&&i<4){k/=1024;i++}printf "%.1f%s",k,u[i]}'; }
 
 # --- classification ---------------------------------------------------------
-# Returns the keep reason on stdout, or nothing when the entry is reclaimable.
+# Prints the keep reason, or nothing when the entry is reclaimable. Returns 1
+# when reclaimable, 0 when kept, and 3 when kept and not released by its owner:
+# such an entry is never walked, asked about or measured.
 classify() {  # <abs-path> <base-name>
-  local path="$1" base="$2" r
+  local path="$1" base="$2" real owner kept=0
+
+  # Ownership first: it is a lookup in the index, and it decides whether the
+  # entry is worth any find, git, gh or du. An ownership record (AI_SCRATCH_OWNERS,
+  # default ~/devel/worktrees/.owners) that names this entry and says complete
+  # AND released is required; nothing else authorizes reclaiming an entry. No
+  # record, two records, a record that is not released, or an unreleased record
+  # for something inside the entry all keep it: idle, clean and pushed say the
+  # entry is probably safe to remove; only its owner can say it is done with
+  # (this is the rule that would have kept ai-usage-16 for ai-usage-17's
+  # session on 2026-11-03). It is reported below, after the other reasons that
+  # cost nothing to establish and say more about the entry.
+  real="$(scratch_canonical "$path" 2>/dev/null)" || real="$path"
+  owner="$(scratch_owner_keep_reason "$real" "$OWNERS")"
+  [ -z "$owner" ] || kept=3
 
   # Hidden entries at the root are state, not task output. Tools keep queues,
   # caches, locks, and claim files here; task output is named <repo>-<pr>. This
   # is a convention, not a list of tool names, so it covers tools we know
   # nothing about.
-  case "$base" in .*) printf 'hidden entry (state by convention)'; return 0;; esac
+  case "$base" in .*) printf 'hidden entry (state by convention)'; return $kept;; esac
 
   if scratch_protect_matches "$base" "$PROTECT_EXTRA"; then
-    printf 'pinned by AI_SCRATCH_PROTECT'; return 0
+    printf 'pinned by AI_SCRATCH_PROTECT'; return $kept
   fi
 
   # Fail closed when the dependency evidence could not be gathered.
-  [ "$SCAN_FAILED" = 0 ] || { printf 'dependency scan failed (fail closed)'; return 0; }
-  [ "$OWNERS_FAILED" = 0 ] || { printf 'ownership records unreadable (fail closed)'; return 0; }
+  [ "$SCAN_FAILED" = 0 ] || { printf 'dependency scan failed (fail closed)'; return $kept; }
+  [ "$OWNERS_FAILED" = 0 ] || { printf 'ownership records unreadable (fail closed)'; return $kept; }
 
   # Another repository depends on this entry: it lends objects through
   # objects/info/alternates (directly or down a chain), it is the primary of a
@@ -102,25 +123,28 @@ classify() {  # <abs-path> <base-name>
   # Matching is done in awk on whole lines with the path passed through the
   # environment: a grep -F pattern containing a newline would split into two
   # patterns, and the second ("/" or "") matches every line.
-  local real; real="$(scratch_canonical "$path" 2>/dev/null)" || real="$path"
   # A dependent that lives inside the entry itself (a submodule, a worktree the
   # entry hosts within itself, a lender/borrower pair in one task directory)
   # goes away with the entry and does not pin it.
   if REAL="$real" awk -F '\t' 'BEGIN{r=ENVIRON["REAL"]}
        { l=$1; d=$2; lin=(l==r || index(l, r "/")==1); din=(d==r || index(d, r "/")==1); if (lin && !din) {f=1; exit} }
        END{exit !f}' "$LENDERS"; then
-    printf 'another repository depends on it (lender or worktree primary)'; return 0
+    printf 'another repository depends on it (lender or worktree primary)'; return $kept
   fi
   # The same check from the host's side, for worktrees the scan did not reach.
   if [ -d "$path/.git/worktrees" ]; then
     local gd
     for gd in "$path"/.git/worktrees/*/gitdir; do
       [ -f "$gd" ] || continue
-      case "$(cat "$gd" 2>/dev/null)" in "$path"/*) ;; *) printf 'hosts a linked worktree outside itself'; return 0;; esac
+      case "$(cat "$gd" 2>/dev/null)" in "$path"/*) ;; *) printf 'hosts a linked worktree outside itself'; return $kept;; esac
     done
   fi
-  [ -L "$path" ] && { printf 'symlink'; return 0; }
-  [ -d "$path" ] || { printf 'not a directory'; return 0; }
+  [ -L "$path" ] && { printf 'symlink'; return $kept; }
+  [ -d "$path" ] || { printf 'not a directory'; return $kept; }
+
+  # Everything below walks the entry or runs git in it: released entries only.
+  # Malformed records are handled above, globally.
+  [ -z "$owner" ] || { printf '%s' "$owner"; return 3; }
 
   # Activity anywhere inside, not just the directory inode. Editing a file in
   # place leaves the parent directory's mtime untouched, so -maxdepth 0 would
@@ -186,16 +210,6 @@ classify() {  # <abs-path> <base-name>
   done <"$markers"
   rm -f "$markers"
 
-  # The last gate: an ownership record (AI_SCRATCH_OWNERS, default
-  # ~/devel/worktrees/.owners) that names this entry and says complete AND
-  # released. Nothing else authorizes reclaiming an entry. No record, two
-  # records, a record that is not released, or an unreleased record for
-  # something inside the entry all keep it: idle, clean and pushed say the
-  # entry is probably safe to remove; only its owner can say it is done with
-  # (this is the rule that would have kept ai-usage-16 for ai-usage-17's
-  # session on 2026-11-03). Malformed records are handled above, globally.
-  r="$(scratch_owner_keep_reason "$real" "$OWNERS")"
-  [ -z "$r" ] || { printf '%s' "$r"; return 0; }
   printf ''; return 1
 }
 
@@ -210,7 +224,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/scratch-sweep.XXXXXX")" || exit 1
 SCRATCH_WORK="$WORK"
 trap 'rm -rf "$WORK"' EXIT
 : >"$WORK/candidates"   # hex-name<TAB>devino<TAB>kb
-: >"$WORK/keeps"        # reason<TAB>kb
+: >"$WORK/keeps"        # reason<TAB>kb, or "-" when the entry was not measured
 
 # Dependency index, built once per run and fail-closed.
 #
@@ -316,7 +330,14 @@ if ! scratch_owner_index "$OWNERS_DIR" "$OWNERS"; then
   scratch_owner_index_malformed "$OWNERS" | head -5 | sed 's/^/  /' >&2
 fi
 
-# NUL-delimited enumeration: no filename can split a record.
+# NUL-delimited enumeration: no filename can split a record. Into a file, so a
+# listing that failed is known to be short instead of passing for a small root.
+ENUM_FAILED=0
+if ! find "$ROOT_REAL" -mindepth 1 -maxdepth 1 -print0 >"$WORK/entries" 2>"$WORK/entries.err"; then
+  ENUM_FAILED=1
+  printf 'WARNING: the scratch root could not be listed in full:\n' >&2
+  head -5 "$WORK/entries.err" >&2
+fi
 while IFS= read -r -d '' path; do
   base="${path##*/}"
   [ "$base" = "." ] || [ "$base" = ".." ] && continue
@@ -325,31 +346,36 @@ while IFS= read -r -d '' path; do
   parent_id="$(scratch_devino "$(dirname -- "$path")" 2>/dev/null | cut -d: -f1,2)"
   [ "$parent_id" = "${ROOT_ID%:*}" ] || continue
 
-  reason="$(classify "$path" "$base")"
-  kb="$(scratch_size_kb "$path")"; kb="${kb:-0}"
+  reason="$(classify "$path" "$base")"; verdict=$?
+  if [ "$verdict" = 3 ]; then kb="-"; size="unmeasured"
+  else kb="$(scratch_size_kb "$path")"; kb="${kb:-0}"; size="$(human "$kb")"; fi
 
   if [ -n "$reason" ]; then
     printf '%s\t%s\n' "$reason" "$kb" >>"$WORK/keeps"
-    [ "$VERBOSE" = 1 ] && printf '  KEEP  %-44s %-10s %s\n' "$(scratch_display_name "$base")" "$(human "$kb")" "$reason"
+    [ "$VERBOSE" = 1 ] && printf '  KEEP  %-44s %-10s %s\n' "$(scratch_display_name "$base")" "$size" "$reason"
   else
     devino="$(scratch_devino "$path")" || continue
     printf '%s\t%s\t%s\n' "$(scratch_hex_encode "$base")" "$devino" "$kb" >>"$WORK/candidates"
-    printf '  FREE  %-44s %s\n' "$(scratch_display_name "$base")" "$(human "$kb")"
+    printf '  FREE  %-44s %s\n' "$(scratch_display_name "$base")" "$size"
   fi
-done < <(find "$ROOT_REAL" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+done <"$WORK/entries"
 
 keep_n="$(wc -l <"$WORK/keeps" | tr -d ' ')"
 keep_kb="$(awk -F'\t' '{s+=$2} END{print s+0}' "$WORK/keeps")"
+keep_unmeasured="$(awk -F'\t' '$2=="-"{n++} END{print n+0}' "$WORK/keeps")"
 free_n="$(wc -l <"$WORK/candidates" | tr -d ' ')"
 free_kb="$(awk -F'\t' '{s+=$3} END{print s+0}' "$WORK/candidates")"
 
 printf '\n=== kept, by reason ===\n'
-awk -F'\t' '{n[$1]++; kb[$1]+=$2} END{for(r in n){k=kb[r];split("KB MB GB TB",u," ");i=1;
-  while(k>=1024&&i<4){k/=1024;i++}printf "  %-32s %5d entries  %.1f%s\n", r, n[r], k, u[i]}}' "$WORK/keeps" | sort -k2 -rn
+awk -F'\t' '{n[$1]++; if ($2=="-") u_n[$1]++; else kb[$1]+=$2} END{for(r in n){k=kb[r];split("KB MB GB TB",u," ");i=1;
+  while(k>=1024&&i<4){k/=1024;i++}
+  size=sprintf("%.1f%s", k, u[i]); if (u_n[r]==n[r]) size="not measured"; else if (u_n[r]) size=size " + " u_n[r] " not measured"
+  printf "  %-32s %5d entries  %s\n", r, n[r], size}}' "$WORK/keeps" | sort -k2 -rn
 [ "$VERBOSE" = 1 ] || printf '  (run with --verbose to list every kept entry)\n'
 
 printf '\n=== proposal ===\n'
-printf 'keep      %5s entries  %s\n' "$keep_n" "$(human "$keep_kb")"
+printf 'keep      %5s entries  %s%s\n' "$keep_n" "$(human "$keep_kb")" \
+  "$([ "$keep_unmeasured" = 0 ] || printf ' + %s not measured (not released by an owner)' "$keep_unmeasured")"
 printf 'reclaim   %5s entries  %s\n' "$free_n" "$(human "$free_kb")"
 
 if [ "$APPLY" != 1 ]; then
@@ -367,6 +393,14 @@ if [ "$APPLY" != 1 ]; then
   } >"$OUT_MANIFEST"
   printf 'sum\t%s\n' "$(scratch_sha256 "$OUT_MANIFEST")" >>"$OUT_MANIFEST"
   printf '\nDry run — nothing was deleted.\n'
+  missing=""
+  [ "$SCAN_FAILED" = 0 ] || missing="the dependency scan"
+  [ "$OWNERS_FAILED" = 0 ] || missing="$missing${missing:+, }the ownership records"
+  [ "$ENUM_FAILED" = 0 ] || missing="$missing${missing:+, }the listing of the scratch root"
+  if [ -n "$missing" ]; then
+    printf '\nINCOMPLETE SCAN — could not read in full: %s. This report does not show what is reclaimable; fix the warnings above and run it again.\n' "$missing"
+    exit 4
+  fi
   [ "$free_n" -gt 0 ] && printf 'To delete exactly this set:\n  %s --apply --manifest %s\n' "$0" "$OUT_MANIFEST"
   exit 0
 fi
@@ -393,6 +427,7 @@ find "$WORK" -maxdepth 0 -newercm "$WORK" >/dev/null 2>&1 \
 
 [ "$SCAN_FAILED" = 0 ] || scratch_die "dependency scan failed; refusing to apply (see warnings above)"
 [ "$OWNERS_FAILED" = 0 ] || scratch_die "ownership records unreadable or malformed; refusing to apply (see warnings above)"
+[ "$ENUM_FAILED" = 0 ] || scratch_die "the scratch root could not be listed in full; refusing to apply (see warnings above)"
 # Only manifests that record per-candidate dependency evidence are understood;
 # an older one (whole-index digest) is refused rather than misread.
 grep -q '^depscope	candidate$' "$MANIFEST" \

@@ -274,11 +274,12 @@ scratch_need_value() {  # <count> <flag>
 }
 
 # --- ownership records -------------------------------------------------------
-# One record per task worktree, as a FLAT JSON object: an opening "{" line, one
-# `"key": value` per line (string, true, false, null or number), a closing "}".
-# No nesting, no arrays, no duplicate keys, no multi-line strings. The grammar
-# is deliberately small so a bash-3.2 awk can validate it without a JSON
-# library; anything outside it is MALFORMED, and a malformed record is a reason
+# One record per task worktree, as a FLAT JSON object in any layout: one line,
+# one key per line, or anything between. Values are strings, true, false, null
+# or numbers; no nesting, no arrays, no duplicate keys. The grammar is
+# deliberately small so the system awk can validate it without a JSON library
+# (jq is not required anywhere in this skill); anything outside it, including
+# a missing or trailing comma, is MALFORMED, and a malformed record is a reason
 # to keep, never to guess. The sweep consumes three keys:
 #   "worktree"  absolute path of the entry the record is about (required)
 #   "complete"  true when the task's work is done
@@ -287,56 +288,85 @@ scratch_need_value() {  # <count> <flag>
 # is for humans and the wt helper. The helper and the sweep share these
 # functions so they cannot disagree about what a record means.
 #
-# Prints "<status>\t<worktree>" where status is released (complete AND
-# released are both true), unreleased, or malformed (worktree is then empty).
-scratch_owner_record_parse() {  # <file>
-  LC_ALL=C awk '
-    function unescape(s,   out, i, c, n) {
-      out = ""; n = length(s)
-      for (i = 1; i <= n; i++) {
-        c = substr(s, i, 1)
-        if (c == "\\") {
-          i++; c = substr(s, i, 1)
-          if (c == "\\" || c == "\"" || c == "/") out = out c
-          else { bad = 1; return "" }      # \n, \t, \uXXXX: not a path we accept
-        } else out = out c
+# The one parser, as awk functions shared by parse, dump and the index.
+# record_read(file) fills R_N, R_KEY[1..R_N], R_TYPE[key] and R_VAL[key]
+# (strings still escaped) and returns 1 for a well-formed record, else 0.
+# record_status(file) returns released (complete AND released are both true),
+# unreleased or malformed, and sets R_WT (empty when malformed). Files are read
+# with getline, so any file name is safe and an unreadable or empty file is an
+# ordinary "malformed" instead of an aborted run.
+# shellcheck disable=SC2016
+SCRATCH_RECORD_AWK='
+  function record_unescape(s,   out, i, c, n) {
+    R_ESC = 1; out = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") {
+        i++; c = substr(s, i, 1)
+        if (c != "\\" && c != "\"" && c != "/") { R_ESC = 0; return "" }   # \n, \t, \uXXXX: not guessed at
       }
-      return out
+      out = out c
     }
-    BEGIN { n = 0; bad = 0; open = 0; closed = 0 }
-    {
-      line = $0; sub(/^[ \t\r]+/, "", line); sub(/[ \t\r]+$/, "", line)
-      if (line == "") next
-      if (line ~ /[\001-\010\013-\037\177]/) { bad = 1; next }
-      if (!open) { if (line == "{") { open = 1; next } bad = 1; next }
-      if (closed) { bad = 1; next }
-      if (line == "}") { closed = 1; next }
-      if (match(line, /^"[A-Za-z0-9_.-]+"[ \t]*:[ \t]*/)) {
-        # the key is everything between the first quote and the next one
-        k = line; sub(/^"/, "", k); key = substr(k, 1, index(k, "\"") - 1)
-        rest = substr(line, RLENGTH + 1)
-        sub(/[ \t]*,$/, "", rest)
-        if (rest ~ /^"([^"\\]|\\.)*"$/) { val = substr(rest, 2, length(rest) - 2); typ = "string" }
-        else if (rest == "true" || rest == "false") { val = rest; typ = "bool" }
-        else if (rest == "null") { val = ""; typ = "null" }
-        else if (rest ~ /^-?[0-9]+(\.[0-9]+)?$/) { val = rest; typ = "number" }
-        else { bad = 1; next }
-        if (key in seen) { bad = 1; next }
-        seen[key] = 1; type[key] = typ; value[key] = val; n++
-      } else bad = 1
+    return out
+  }
+  function record_space() { if (match(R_TXT, /^[ \t\r\n]+/)) R_TXT = substr(R_TXT, RLENGTH + 1) }
+  function record_read(file,   line, rc, key, typ, val, c) {
+    split("", R_KEY); split("", R_TYPE); split("", R_VAL); R_N = 0; R_TXT = ""
+    while ((rc = (getline line < file)) > 0) R_TXT = R_TXT line "\n"
+    close(file)
+    if (rc < 0) return 0
+    record_space()
+    if (substr(R_TXT, 1, 1) != "{") return 0
+    R_TXT = substr(R_TXT, 2)
+    while (1) {
+      record_space()
+      if (!match(R_TXT, /^"[A-Za-z0-9_.-]+"/)) return 0
+      key = substr(R_TXT, 2, RLENGTH - 2); R_TXT = substr(R_TXT, RLENGTH + 1)
+      record_space()
+      if (substr(R_TXT, 1, 1) != ":") return 0
+      R_TXT = substr(R_TXT, 2); record_space()
+      if (match(R_TXT, /^"([^"\\\001-\037\177]|\\["\\\/bfnrt]|\\u[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f])*"/)) {
+        typ = "string"; val = substr(R_TXT, 2, RLENGTH - 2)
+      } else if (match(R_TXT, /^(true|false)/)) { typ = "bool"; val = substr(R_TXT, 1, RLENGTH) }
+      else if (match(R_TXT, /^null/)) { typ = "null"; val = "" }
+      else if (match(R_TXT, /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) { typ = "number"; val = substr(R_TXT, 1, RLENGTH) }
+      else return 0
+      R_TXT = substr(R_TXT, RLENGTH + 1)
+      if (key in R_TYPE) return 0
+      R_KEY[++R_N] = key; R_TYPE[key] = typ; R_VAL[key] = val
+      record_space()
+      c = substr(R_TXT, 1, 1); R_TXT = substr(R_TXT, 2)
+      if (c == "}") break
+      if (c != ",") return 0
     }
-    END {
-      if (bad || !open || !closed || n == 0) { print "malformed\t"; exit 0 }
-      if (!("worktree" in seen) || type["worktree"] != "string") { print "malformed\t"; exit 0 }
-      wt = unescape(value["worktree"])
-      if (bad || wt == "" || substr(wt, 1, 1) != "/") { print "malformed\t"; exit 0 }
-      if (wt ~ /\t/) { print "malformed\t"; exit 0 }   # a tab is the index delimiter; a path may not carry one
-      if (wt ~ /\/\.\.(\/|$)/ || wt ~ /\/\.(\/|$)/) { print "malformed\t"; exit 0 }
-      sub(/\/+$/, "", wt); if (wt == "") wt = "/"
-      rel = ("released" in seen && type["released"] == "bool" && value["released"] == "true")
-      com = ("complete" in seen && type["complete"] == "bool" && value["complete"] == "true")
-      if (rel && com) print "released\t" wt; else print "unreleased\t" wt
-    }' <"$1" 2>/dev/null || printf 'malformed\t\n'
+    record_space()
+    return R_TXT == ""
+  }
+  function record_true(key) { return (key in R_TYPE) && R_TYPE[key] == "bool" && R_VAL[key] == "true" }
+  function record_status(file,   wt) {
+    R_WT = ""
+    if (!record_read(file)) return "malformed"
+    if (!("worktree" in R_TYPE) || R_TYPE["worktree"] != "string") return "malformed"
+    wt = record_unescape(R_VAL["worktree"])
+    if (!R_ESC || substr(wt, 1, 1) != "/") return "malformed"
+    if (wt ~ /\/\.\.(\/|$)/ || wt ~ /\/\.(\/|$)/) return "malformed"
+    sub(/\/+$/, "", wt); R_WT = (wt == "" ? "/" : wt)
+    return (record_true("released") && record_true("complete")) ? "released" : "unreleased"
+  }
+  # Same output as scratch_hex_encode, without a process per value. LC_ALL=C
+  # is required: one character must be one byte.
+  function record_hex(s,   i, n, out) {
+    if (!R_HEX) { for (i = 1; i < 256; i++) R_BYTE[sprintf("%c", i)] = sprintf("%02x", i); R_HEX = 1 }
+    out = ""; n = length(s)
+    for (i = 1; i <= n; i++) out = out R_BYTE[substr(s, i, 1)]
+    return out
+  }
+'
+
+# Prints "<status>\t<worktree>" for one record; worktree is empty when malformed.
+scratch_owner_record_parse() {  # <file>
+  LC_ALL=C awk "$SCRATCH_RECORD_AWK"'
+    BEGIN { st = record_status(ARGV[1]); print st "\t" R_WT }' "$1" 2>/dev/null || printf 'malformed\t\n'
 }
 
 # The ownership directory: AI_SCRATCH_OWNERS from the config (tilde expanded),
@@ -356,8 +386,13 @@ scratch_owners_dir() {
 # malformed, unreadable, not a regular file, or when the directory could not
 # be fully enumerated, after writing "malformed" lines naming what failed, so
 # the caller can fail closed.
+#
+# One pass: a fixed number of processes however many records there are. awk
+# parses every record, the shell resolves the paths with builtins only, and awk
+# encodes the result. The line count is checked at the end, so a stage that
+# died part way is an incomplete index, never a shorter one.
 scratch_owner_index() {  # <owners-dir> <out-file>
-  local dir="$1" out="$2" f line status wt real rc=0 err
+  local dir="$1" out="$2" f tmp n=0 find_rc=0 ok=1 rc=0
   : >"$out"
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
   # Walk the physical directory: find does not descend a symlinked starting
@@ -371,36 +406,49 @@ scratch_owner_index() {  # <owners-dir> <out-file>
   if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
     printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$dir (directory not readable)")" >>"$out"; return 1
   fi
-  err="$(mktemp "${TMPDIR:-/tmp}/scratch-owners-err.XXXXXX")" || return 1
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/scratch-owners.XXXXXX")" || return 1
+  find "$dir" -name '*.json' -print0 >"$tmp/found" 2>"$tmp/err" || find_rc=1
   while IFS= read -r -d '' f; do
     # Only a readable regular file is a record. A symlink, a directory named
     # *.json, or an unreadable file cannot be shown to say "released", and
     # cannot be shown NOT to say "unreleased" either: fail closed.
     if [ -L "$f" ] || [ ! -f "$f" ] || [ ! -r "$f" ]; then
-      printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$f")" >>"$out"; rc=1; continue
+      printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$f")" >>"$out"; continue
     fi
-    line="$(scratch_owner_record_parse "$f")"
-    status="${line%%	*}"; wt="${line#*	}"
-    if [ "$status" = malformed ] || [ -z "$wt" ] || ! scratch_text_is_sane "$wt"; then
-      printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$f")" >>"$out"; rc=1; continue
-    fi
-    # Compare physical paths: a record written through a symlink must still
-    # name the entry the sweep sees. A path that does not exist (yet, or any
-    # more) is kept verbatim; it matches nothing and releases nothing. A
-    # physical path with a control character is refused, like the typed one.
-    real="$(scratch_canonical "$wt" 2>/dev/null)" || real="$wt"
-    if ! scratch_text_is_sane "$real"; then
-      printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$f")" >>"$out"; rc=1; continue
-    fi
-    printf '%s\t%s\t%s\n' "$status" "$(scratch_hex_encode "$real")" "$(scratch_hex_encode "$f")" >>"$out"
-  done < <(find "$dir" -name '*.json' -print0 2>>"$err")
+    printf '%s\0' "$f" >&3; n=$((n + 1))
+  done <"$tmp/found" 3>"$tmp/files"
+  if [ "$n" -gt 0 ]; then
+    # shellcheck disable=SC2016
+    LC_ALL=C xargs -0 awk "$SCRATCH_RECORD_AWK"'
+      BEGIN { for (a = 1; a < ARGC; a++) { st = record_status(ARGV[a]); print st "\t" record_hex(ARGV[a]) "\t" R_WT } }
+    ' <"$tmp/files" >"$tmp/parsed" 2>/dev/null || ok=0
+    # In a subshell, because it changes directory.
+    ( while IFS= read -r line; do
+        status="${line%%	*}"; line="${line#*	}"; filehex="${line%%	*}"; real="${line#*	}"
+        if [ "$status" != malformed ] && scratch_text_is_sane "$real"; then
+          # Compare physical paths: a record written through a symlink must still
+          # name the entry the sweep sees. A path that does not exist (yet, or any
+          # more) is kept verbatim; it matches nothing and releases nothing. A
+          # physical path with a control character is refused, like the typed one.
+          if [ -d "$real" ] && CDPATH= cd -P -- "$real" 2>/dev/null; then real="$PWD"; fi
+          scratch_text_is_sane "$real" || status=malformed
+        else status=malformed; fi
+        [ "$status" != malformed ] || real=""
+        printf '%s\t%s\t%s\n' "$status" "$real" "$filehex"
+      done ) <"$tmp/parsed" >"$tmp/resolved" || ok=0
+    LC_ALL=C awk -F '\t' -v n="$n" "$SCRATCH_RECORD_AWK"'
+      { print $1 "\t" record_hex($2) "\t" $3 }
+      END { exit NR != n }' "$tmp/resolved" >>"$out" || ok=0
+    [ "$ok" = 1 ] || printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$dir (not every record could be checked)")" >>"$out"
+  fi
   # An enumeration error (an unreadable subdirectory) hides records that could
   # make an entry ambiguous or unreleased: the index is incomplete, fail closed.
-  if [ -s "$err" ]; then
-    printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$dir (enumeration failed: $(head -1 "$err"))")" >>"$out"; rc=1
+  if [ -s "$tmp/err" ] || [ "$find_rc" -ne 0 ]; then
+    printf 'malformed\t\t%s\n' "$(scratch_hex_encode "$dir (enumeration failed: $(head -1 "$tmp/err"))")" >>"$out"
   fi
-  rm -f "$err"
-  LC_ALL=C sort -o "$out" "$out"
+  rm -rf "$tmp"
+  LC_ALL=C sort -o "$out" "$out" || rc=1
+  LC_ALL=C awk -F '\t' '$1 == "malformed" { bad = 1 } END { exit bad }' "$out" || rc=1
   return $rc
 }
 
@@ -451,29 +499,16 @@ scratch_json_string() {  # <text>
 }
 
 # Dump a record's fields as "key<TAB>type<TAB>value" (type: string|bool|null|number),
-# string values unescaped. Prints nothing for a malformed record (callers must
-# check scratch_owner_record_parse first). Same grammar as the parser.
+# string values unescaped (empty when they hold an escape we do not decode).
+# Prints nothing for a malformed record (callers must check
+# scratch_owner_record_parse first). Same parser.
 scratch_owner_record_dump() {  # <file>
-  LC_ALL=C awk '
-    function unescape(s,   out, i, c, n) {
-      out = ""; n = length(s)
-      for (i = 1; i <= n; i++) {
-        c = substr(s, i, 1)
-        if (c == "\\") { i++; c = substr(s, i, 1); if (c == "\\" || c == "\"" || c == "/") out = out c; else return "" }
-        else out = out c
-      }
-      return out
-    }
-    {
-      line = $0; sub(/^[ \t\r]+/, "", line); sub(/[ \t\r]+$/, "", line)
-      if (line == "" || line == "{" || line == "}") next
-      if (match(line, /^"[A-Za-z0-9_.-]+"[ \t]*:[ \t]*/)) {
-        k = line; sub(/^"/, "", k); key = substr(k, 1, index(k, "\"") - 1)
-        rest = substr(line, RLENGTH + 1); sub(/[ \t]*,$/, "", rest)
-        if (rest ~ /^"([^"\\]|\\.)*"$/) printf "%s\tstring\t%s\n", key, unescape(substr(rest, 2, length(rest) - 2))
-        else if (rest == "true" || rest == "false") printf "%s\tbool\t%s\n", key, rest
-        else if (rest == "null") printf "%s\tnull\t\n", key
-        else printf "%s\tnumber\t%s\n", key, rest
+  LC_ALL=C awk "$SCRATCH_RECORD_AWK"'
+    BEGIN {
+      if (!record_read(ARGV[1])) exit
+      for (i = 1; i <= R_N; i++) {
+        k = R_KEY[i]; v = R_VAL[k]; if (R_TYPE[k] == "string") v = record_unescape(v)
+        printf "%s\t%s\t%s\n", k, R_TYPE[k], v
       }
     }' "$1" 2>/dev/null
 }

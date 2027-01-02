@@ -156,6 +156,19 @@ class TestStart(WtFixture):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("different worktree", r.stderr)
 
+    def test_a_record_rewritten_on_one_line_is_still_the_same_record(self):
+        path, _ = self.start()
+        rec = self.owners / "demo" / "task1.json"
+        before = json.loads(rec.read_text())
+        rec.write_text(json.dumps(before, separators=(",", ":")))
+        self.assertRegex(self.wt("list", "demo").stdout, r"demo/task1\s+session-A\s.*ACTIVE")
+        self.start("task2")                                  # another start reads every record
+        r = self.wt("start", "demo", "task1", "--no-fetch")  # and its owner can resume it
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"resumed demo/task1\nWT_PATH={path}\n", r.stdout)
+        after = json.loads(rec.read_text())
+        self.assertEqual({**after, "last_used": ""}, {**before, "last_used": ""})
+
     def test_a_malformed_record_is_refused_not_overwritten(self):
         (self.owners / "demo").mkdir(parents=True)
         (self.owners / "demo" / "task1.json").write_text("not json\n")
