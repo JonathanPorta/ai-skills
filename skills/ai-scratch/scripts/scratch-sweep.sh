@@ -427,6 +427,7 @@ find "$WORK" -maxdepth 0 -newercm "$WORK" >/dev/null 2>&1 \
 
 [ "$SCAN_FAILED" = 0 ] || scratch_die "dependency scan failed; refusing to apply (see warnings above)"
 [ "$OWNERS_FAILED" = 0 ] || scratch_die "ownership records unreadable or malformed; refusing to apply (see warnings above)"
+[ "$ENUM_FAILED" = 0 ] || scratch_die "the scratch root could not be listed in full; refusing to apply (see warnings above)"
 # Only manifests that record per-candidate dependency evidence are understood;
 # an older one (whole-index digest) is refused rather than misread.
 grep -q '^depscope	candidate$' "$MANIFEST" \

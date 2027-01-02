@@ -1795,6 +1795,19 @@ class TestOwnershipIndex(ScratchFixture):
         self.env.update(env)
         self.assertIncomplete(self.sweep(), "the listing of the scratch root")
 
+    def test_apply_refuses_when_the_root_listing_fails_after_the_approved_entry(self):
+        (self.root / "plain").mkdir()
+        backdate(self.root)
+        self.release("plain")
+        manifest = self.manifest_from_dry_run()
+        self.env.update(self._shim(
+            "find", 'case "$*" in *"-mindepth 1 -maxdepth 1 -print0") "$REAL" "$@"; echo "find: read error" >&2; exit 1;; esac\n'
+                    'exec "$REAL" "$@"\n'))
+        out = self.sweep("--apply", "--manifest", manifest)
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("could not be listed in full; refusing to apply", out.stderr)
+        self.assertTrue((self.root / "plain").is_dir())
+
     def test_an_entry_that_is_not_released_is_never_walked_or_measured(self):
         for name in ("mine", "unrecorded", "done"):
             new_repo(self.root / name)
