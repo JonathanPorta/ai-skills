@@ -29,7 +29,7 @@ boring.
 
 ## Configuration
 
-`scratch-setup.sh --hold "reason"` / `--release` set and clear `AI_SCRATCH_HOLD`, which makes every `--apply` refuse. `AI_SCRATCH_LENDER_SCAN` lists extra directories to search for `objects/info/alternates` borrowers. `AI_SCRATCH_OWNERS` (default `~/devel/worktrees/.owners`, `~` expanded) is the directory of ownership records: flat JSON files, one `"key": value` per line, with `"worktree"` (absolute path), `"complete"` and `"released"`; an entry is reclaimable only with a complete + released record, and `scratch-setup.sh` reports the directory, the record counts and any malformed file.
+`scratch-setup.sh --hold "reason"` / `--release` set and clear `AI_SCRATCH_HOLD`, which makes every `--apply` refuse. `AI_SCRATCH_LENDER_SCAN` lists extra directories to search for `objects/info/alternates` borrowers. `AI_SCRATCH_OWNERS` (default `~/devel/worktrees/.owners`, `~` expanded) is the directory of ownership records: flat JSON files in any layout (one line or many, no nesting), with `"worktree"` (absolute path), `"complete"` and `"released"`; an entry is reclaimable only with a complete + released record, and `scratch-setup.sh` reports the directory, the record counts and any malformed file.
 
 
 Resolution order, highest first:
@@ -102,7 +102,13 @@ record names its physical path and says `"complete": true` and
 `"released": true`**. No record, an unreleased record, two records for one
 path, or an unreleased record for something inside it all keep the entry; a
 malformed or unreadable record keeps everything and makes `--apply` refuse.
+Ownership is looked up first: an entry without a released record is kept without
+being walked or measured.
 Anything git cannot be read for is kept. Everything else is kept with the
 reason printed.
+
+A dry run that could not read the dependencies, the ownership records or the root
+in full ends with an `INCOMPLETE SCAN` line and exits 4. The other exit codes are
+0 done, 1 refused, failed or skipped, 2 usage, 3 refused by a hold.
 
 Set `AI_SCRATCH_ROOT` or pass `--root` to point at a different directory.

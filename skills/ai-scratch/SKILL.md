@@ -90,7 +90,11 @@ scripts/scratch-sweep.sh --apply --manifest FILE   # delete exactly what was app
    the readable one.
 2. **Show the operator the proposal** — space now, entries and total to reclaim,
    and what is being kept. Do not summarise away the keep reasons; those are what
-   make the proposal reviewable.
+   make the proposal reviewable. Only entries with a released record are examined
+   and measured; the others are listed as not measured. A last line starting
+   `INCOMPLETE SCAN` (exit code 4) means the dependency scan, the ownership
+   records or the root listing could not be read in full: report that and fix the
+   warnings, and do not present the run as "nothing to reclaim".
 3. **Explain why nothing in flight is affected.** An entry is only reclaimable
    when *all* of these hold, and saying so plainly is the point:
    - it is not a hidden entry, so no other tool's queue, cache, lock, or claim
@@ -123,6 +127,10 @@ scripts/scratch-sweep.sh --apply --manifest FILE   # delete exactly what was app
    proposal, and never infer approval from an earlier instruction.
 5. Run `--apply --manifest <file>` using the manifest the dry run printed, then
    report reclaimed space from the after reading.
+
+Exit codes: `0` done; `1` refused, failed, or an apply that skipped an entry
+(an apply over an incomplete scan refuses with this code); `2` usage; `3` apply
+refused by a hold; `4` incomplete dry run.
 
 The manifest is what makes the confirmation mean something. It records the root's
 identity and every approved candidate by name *and* inode. `--apply` refuses if
@@ -164,9 +172,9 @@ exclusion is not.
   worktree), while changes elsewhere in the index do not block it. A manifest from an older version is refused. Do not create new clones that borrow from a disposable
   repository (`git clone --shared`, `--reference` without `--dissociate`): a borrower is only as durable as
   its lender, and a borrower of a blob-less partial clone cannot even pass `fsck`.
-- **Ownership records are the final gate.** `AI_SCRATCH_OWNERS` (default `~/devel/worktrees/.owners`)
+- **Ownership records decide.** `AI_SCRATCH_OWNERS` (default `~/devel/worktrees/.owners`)
   holds one flat JSON record per task worktree (`"worktree"`: absolute path, `"complete"`, `"released"`,
-  plus owner, purpose, branch, PR and dates for humans; one `"key": value` per line, no nesting). An entry
+  plus owner, purpose, branch, PR and dates for humans; any JSON layout, one line included, but no nesting). An entry
   is reclaimable **only** when exactly one well-formed record names its physical path and says
   `"complete": true` **and** `"released": true`. **No record keeps the entry.** So does a record that is not
   released, two records for one path (ambiguous), or an unreleased record for something inside the entry.
